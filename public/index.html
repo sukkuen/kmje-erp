@@ -457,7 +457,15 @@ function ExpandedDetail({order,onUpdate}){
       req&&b.issued&&E('input',{type:'date',value:b.issuedDate||'',onChange:e=>onBond(k,'issuedDate',e.target.value||null),style:{...iS,width:118,padding:'2px 5px'}})
     );})
   );
+  const hasContact=!!(order.contactName||order.contactPhone||order.contactEmail);
+  const cLink={color:'#1e40af',textDecoration:'none',fontWeight:500};
   return E('div',{className:'exp-area'},
+    hasContact&&E('div',{style:{display:'flex',flexWrap:'wrap',alignItems:'center',gap:14,fontSize:12,background:'#fff',border:'1px solid #e2e8f0',borderRadius:6,padding:'7px 12px',marginBottom:10}},
+      E('span',{style:{fontSize:11,fontWeight:700,color:'#64748b'}},'고객사 담당자'),
+      order.contactName&&E('span',{style:{fontWeight:600,color:'#1e293b'}},'👤 '+order.contactName),
+      order.contactPhone&&E('a',{href:'tel:'+order.contactPhone.replace(/[^0-9+]/g,''),style:cLink},'📞 '+order.contactPhone),
+      order.contactEmail&&E('a',{href:'mailto:'+order.contactEmail,style:cLink},'✉ '+order.contactEmail)
+    ),
     E('div',{style:{fontSize:11,color:'#64748b',marginBottom:10}},'💡 세금계산서 발행일 입력 시 현금흐름 탭에 자동 반영됩니다'),
     order.payments.length>0&&E('div',{style:{marginBottom:8}},
       E('div',{className:'sec-lbl'},'수금 현황 (발주처)'),
@@ -517,7 +525,7 @@ function ExpandedDetail({order,onUpdate}){
 // ── OrderModal ───────────────────────────────────────────
 function OrderModal({order,onSave,onClose,managers,clients,orders,year}){
   const E=React.createElement;
-  const[f,setF]=useState(order?{...order,currency:order.currency||'KRW'}:{id:'',orderNo:'',orderType:'구두발주',clientName:'',description:'',manager:'김경래',startDate:'',endDate:'',projectAmount:0,currency:'KRW',note:'',payments:[mkP("계약금",0),mkP("잔금",0)],subcontractors:[]});
+  const[f,setF]=useState(order?{...order,currency:order.currency||'KRW'}:{id:'',orderNo:'',orderType:'구두발주',clientName:'',contactName:'',contactPhone:'',contactEmail:'',description:'',manager:'김경래',startDate:'',endDate:'',projectAmount:0,currency:'KRW',note:'',payments:[mkP("계약금",0),mkP("잔금",0)],subcontractors:[]});
   const sf=(k,v)=>setF(x=>({...x,[k]:v}));
   const autoOrderNo=(clientName)=>{
     const cl=(clients||[]).find(c=>c.name===clientName);
@@ -588,6 +596,11 @@ function OrderModal({order,onSave,onClose,managers,clients,orders,year}){
             E(FmtInput,{value:f.projectAmount||0,onChange:v=>sf('projectAmount',v),style:{...iS,flex:1},placeholder:f.currency==='USD'?'USD 금액':'원화 금액'})
           )
         )
+      ),
+      E('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr 1.4fr',gap:10,marginBottom:10}},
+        E('div',null,lbl('고객사 담당자'),E('input',{style:iS,value:f.contactName||'',onChange:e=>sf('contactName',e.target.value),placeholder:'이름 / 직급'})),
+        E('div',null,lbl('담당자 연락처'),E('input',{style:iS,type:'tel',value:f.contactPhone||'',onChange:e=>sf('contactPhone',e.target.value),placeholder:'010-0000-0000'})),
+        E('div',null,lbl('담당자 메일'),E('input',{style:iS,type:'email',value:f.contactEmail||'',onChange:e=>sf('contactEmail',e.target.value),placeholder:'name@company.com'}))
       ),
       E('div',{style:{marginBottom:10}},lbl('수행내용'),E('input',{style:iS,value:f.description,onChange:e=>sf('description',e.target.value)})),
       E('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:10}},
@@ -750,7 +763,7 @@ function OrderList({orders,saveOrders,managers,clients}){
   const filtered=yearOrders.filter(o=>{
     if(mgr!=='all'&&o.manager!==mgr)return false;
     if(status!=='all'){const[sl]=getSt(o);if(sl!==status)return false;}
-    if(srch){const q=srch.toLowerCase();if(!o.clientName.toLowerCase().includes(q)&&!o.description.toLowerCase().includes(q)&&!(o.orderNo||'').includes(q))return false;}
+    if(srch){const q=srch.toLowerCase();if(!o.clientName.toLowerCase().includes(q)&&!o.description.toLowerCase().includes(q)&&!(o.orderNo||'').includes(q)&&!(o.contactName||'').toLowerCase().includes(q))return false;}
     return true;
   }).sort((a,b)=>{
     let va,vb;
@@ -784,11 +797,12 @@ function OrderList({orders,saveOrders,managers,clients}){
           'No':idx+1,'수주번호':o.orderNo||'','거래처':o.clientName||'','수행내용':o.description||'',
           '담당':o.manager||'','시작일':o.startDate||'','완료예정':o.endDate||'','통화':o.currency||'KRW',
           '수주금액':o.projectAmount||0,'입금액':recv,'미수금':bal>0?bal:0,
-          '상태':getSt(o)[0],'계산서':inv.cls==='none'?'':inv.label,'비고':o.note||''
+          '상태':getSt(o)[0],'계산서':inv.cls==='none'?'':inv.label,'비고':o.note||'',
+          '고객사 담당자':o.contactName||'','담당자 연락처':o.contactPhone||'','담당자 메일':o.contactEmail||''
         };
       });
       const ws=XLSX.utils.json_to_sheet(rows);
-      ws['!cols']=[{wch:5},{wch:12},{wch:18},{wch:32},{wch:8},{wch:12},{wch:12},{wch:6},{wch:16},{wch:16},{wch:16},{wch:8},{wch:10},{wch:20}];
+      ws['!cols']=[{wch:5},{wch:12},{wch:18},{wch:32},{wch:8},{wch:12},{wch:12},{wch:6},{wch:16},{wch:16},{wch:16},{wch:8},{wch:10},{wch:20},{wch:14},{wch:16},{wch:26}];
       const wb=XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb,ws,year+'년 수주현황');
       const today=new Date().toISOString().slice(0,10).replace(/-/g,'');
@@ -850,7 +864,10 @@ function OrderList({orders,saveOrders,managers,clients}){
                   E('td',{style:{textAlign:'center',padding:'8px 4px',color:'#94a3b8',fontSize:11}},hasSubs?(exp[o.id]?'▼':'▶'):''),
                   E('td',{style:{color:'#94a3b8',fontSize:11}},idx+1),
                   E('td',{className:'mono',style:{fontSize:11,fontWeight:600,color:'#1e40af'}},o.orderNo),
-                  E('td',{style:{fontWeight:500,maxWidth:120,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},o.clientName),
+                  E('td',{style:{fontWeight:500,maxWidth:120,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'},title:[o.contactName,o.contactPhone,o.contactEmail].filter(Boolean).join(' / ')||undefined},
+                    o.clientName,
+                    o.contactName&&E('div',{style:{fontSize:10,fontWeight:400,color:'#94a3b8',overflow:'hidden',textOverflow:'ellipsis'}},'👤 '+o.contactName)
+                  ),
                   E('td',{style:{color:'#64748b',maxWidth:180,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontSize:11}},o.description),
                   E('td',null,E('span',{className:'badge b-gray'},o.manager)),
                   E('td',{style:{fontSize:11,color:'#64748b',whiteSpace:'nowrap'}},(o.startDate?.slice(5)||'')+' ~ '+(o.endDate?.slice(5)||'진행중')),
