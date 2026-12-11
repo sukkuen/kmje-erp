@@ -204,6 +204,17 @@ function typeLabel(l){
   return '연차';
 }
 const daysBetween=(a,b)=>Math.round((new Date(b)-new Date(a))/86400000)+1;
+// 시작~종료 중 실제 근무일 수 — 토·일·공휴일(HOLIDAYS)은 연차 일수에서 제외
+function workDaysBetween(a,b){
+  let n=0;
+  const d=new Date(a+'T00:00:00'), e=new Date(b+'T00:00:00');
+  if(isNaN(d)||isNaN(e)) return 0;
+  for(;d<=e;d.setDate(d.getDate()+1)){
+    const w=d.getDay();
+    if(w!==0&&w!==6&&!HOLIDAYS[ymd(d)]) n++;
+  }
+  return n;
+}
 // 'HH:MM'~'HH:MM' → 시간 수(정수, 시간 단위). 점심시간(12:00~13:00)과 겹치는 부분은 제외. 마치는 시각이 더 빠르면 0.
 function hoursBetween(s,e){
   if(!s||!e) return 0;
@@ -390,7 +401,9 @@ function ApplyTab({emps,leaves,saveLeaves}){
       rec={lid:uid(),emp:empId,start,end:start,type:'hour',stime,etime,hours:hc,days:Math.round(hc/HPD*100)/100,reason:reason||'개인 사유',status:'pending'};
     } else {
       const ed=end||start;
-      rec={lid:uid(),emp:empId,start,end:ed,type:type,days:daysBetween(start,ed),reason:reason||'개인 사유',status:'pending'};
+      const dc=workDaysBetween(start,ed);
+      if(dc<=0){ setMsg({t:'선택한 기간이 모두 주말·공휴일입니다. 날짜를 확인해 주세요.',c:'#dc2626'}); return; }
+      rec={lid:uid(),emp:empId,start,end:ed,type:type,days:dc,reason:reason||'개인 사유',status:'pending'};
     }
     await saveLeaves([...leaves,rec]);
     const nb=balance(emp,[...leaves,rec]);
@@ -436,7 +449,9 @@ function ApplyTab({emps,leaves,saveLeaves}){
               E('option',{value:'day'},'연차(일)'),E('option',{value:'month'},'월차(일)'),E('option',{value:'hour'},'시간(시간)'))),
           E('div',{style:{flex:1,minWidth:130}},E('span',{className:'lbl'},'시작일'),E('input',{type:'date',className:'inp',value:start,onChange:e=>setStart(e.target.value)})),
           type!=='hour'
-            ? E('div',{style:{flex:1,minWidth:130}},E('span',{className:'lbl'},'종료일'),E('input',{type:'date',className:'inp',value:end,onChange:e=>setEnd(e.target.value)}))
+            ? E(React.Fragment,null,
+                E('div',{style:{flex:1,minWidth:130}},E('span',{className:'lbl'},'종료일'),E('input',{type:'date',className:'inp',value:end,onChange:e=>setEnd(e.target.value)})),
+                E('div',{style:{minWidth:80}},E('span',{className:'lbl'},'일수 (주말·공휴일 제외)'),E('input',{className:'inp',readOnly:true,style:{background:'#f1f5f9',textAlign:'center'},value:start?workDaysBetween(start,end||start)+'일':'-'})))
             : E(React.Fragment,null,
                 E('div',{style:{flex:1,minWidth:110}},E('span',{className:'lbl'},'시작 시각'),E('select',{className:'inp',value:stime,onChange:e=>setStime(e.target.value)},HOUR_OPTS.map(t=>E('option',{key:t,value:t},t)))),
                 E('div',{style:{flex:1,minWidth:110}},E('span',{className:'lbl'},'마치는 시각'),E('select',{className:'inp',value:etime,onChange:e=>setEtime(e.target.value)},HOUR_OPTS.map(t=>E('option',{key:t,value:t},t)))),
