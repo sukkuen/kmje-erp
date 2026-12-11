@@ -590,6 +590,8 @@ function DashTab({emps,leaves}){
   while(cells.length%7!==0) cells.push(null);
   function chipsFor(d){
     const ds=y+'-'+pad(m+1)+'-'+pad(d);
+    const wd=(startWd+d-1)%7;
+    if(wd===0||wd===6||HOLIDAYS[ds]) return []; // 주말·공휴일은 연차일이 아니므로 표시 안 함
     return appr.filter(l=>{const s=l.start,e=l.end||l.start;return s<=ds&&ds<=e;}).map(l=>{
       const e=emps.find(x=>x.id===l.emp); if(!e) return null;
       const c=colorOf(l.emp);
