@@ -224,6 +224,37 @@ const makeContractNo = (contracts, dateStr) => {
   const n=(contracts||[]).filter(c=>(c.contractNo||'').indexOf('KMJ-'+ymd+'-')===0).length+1;
   return 'KMJ-'+ymd+'-'+String(n).padStart(2,'0');
 };
+// ── 견적 헬퍼 ─────────────────────────────────────────────
+const QUOTE_STATUS = ['제출','보류','실주'];            // '수주'는 수주 전환·연결로만 설정
+const QUOTE_ST_CLS = {'제출':'b-blue','수주':'b-green','실주':'b-red','보류':'b-gray'};
+const LOST_REASONS = ['가격','일정','경쟁사 선정','프로젝트 취소','기타'];
+const QUOTE_FOLLOW_DAYS = 14, QUOTE_VALID_WARN_DAYS = 7;
+const qRevs = q => (q&&q.revisions)||[];
+const qAmount = q => { const r=qRevs(q); return r.length?(r[r.length-1].amount||0):0; };   // 마지막 차수 = 현재 견적금액
+const qLastDate = q => { const r=qRevs(q); return (r.length&&r[r.length-1].date)||q.submitDate||''; };
+const qYear = q => q.submitDate?.slice(0,4)||'미정';
+const dayDiff = (a,b) => { if(!a||!b)return null; const d=(new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/86400000; return isNaN(d)?null:Math.round(d); };
+// 후속 관리 필요 여부: 제출 상태에서 유효기간 7일 이내·경과, 또는 마지막 제출 후 14일 경과
+const qFollow = q => {
+  if(q.status!=='제출')return null;
+  const left=q.validUntil?dayDiff(today,q.validUntil):null;
+  if(left!==null&&left<0)return {cls:'b-red',label:'유효기간 '+(-left)+'일 경과'};
+  if(left!==null&&left<=QUOTE_VALID_WARN_DAYS)return {cls:'b-amber',label:left===0?'유효기간 오늘까지':'유효기간 '+left+'일 남음'};
+  const el=dayDiff(qLastDate(q),today);
+  if(el!==null&&el>=QUOTE_FOLLOW_DAYS)return {cls:'b-amber',label:'제출 후 '+el+'일'};
+  return null;
+};
+const quoteSeq = q => { const p=(q.quoteNo||'').split('-'); return p.length===2 ? (parseInt(p[1])||0) : 0; };
+// 견적번호: Q + 제출일 연도 2자리 + '-' + 연도별 순번 (예: Q27-001)
+const makeQuoteNo = (quotes, dateStr) => {
+  const yy=(/^(19|20)\d{2}/.test(dateStr||'')?dateStr:today).slice(2,4);
+  const pre='Q'+yy+'-';
+  let mx=0;
+  (quotes||[]).forEach(q=>{ const no=q.quoteNo||''; if(no.indexOf(pre)===0){const n=parseInt(no.slice(pre.length))||0; if(n>mx)mx=n;} });
+  return pre+String(mx+1).padStart(3,'0');
+};
+const nextClientCode = clients => { const mx=(clients||[]).reduce((m,c)=>{const n=parseInt(c.code);return isNaN(n)?m:Math.max(m,n);},-1); return String(mx+1).padStart(2,'0'); };
+const stripQuoteLink = o => { const {quoteId,quoteNo,...rest}=o; return rest; };
 // 수주의 계산서 발행 요약 배지 상태 (요청 > 부분발행 순으로 표시)
 const invSummary = o => {
   const ps = o.payments||[];
@@ -326,7 +357,7 @@ function SetupScreen() {
 }
 
 // ── Dashboard ────────────────────────────────────────────
-function Dashboard({orders,saveOrders}){
+function Dashboard({orders,saveOrders,quotes,goQuote}){
   const krwOrders=orders.filter(o=>o.currency!=='USD');
   const usdOrders=orders.filter(o=>o.currency==='USD');
   const totKRW=krwOrders.reduce((s,o)=>s+(o.projectAmount||0),0);
@@ -383,6 +414,7 @@ function Dashboard({orders,saveOrders}){
         )
       )
     ),
+    E(QuoteDashCard,{quotes,goQuote}),
     E('div',{className:'card'},
       E('div',{className:'card-hdr'},E('span',null,'미수금 현황'),E('span',{style:{fontSize:11,color:'#94a3b8',fontWeight:400,marginLeft:6}},'(미수금 상위 10건)')),
       E('div',{style:{overflowX:'auto'}},
@@ -460,6 +492,7 @@ function ExpandedDetail({order,onUpdate}){
   const hasContact=!!(order.contactName||order.contactPhone||order.contactEmail);
   const cLink={color:'#1e40af',textDecoration:'none',fontWeight:500};
   return E('div',{className:'exp-area'},
+    order.quoteNo&&E('div',{style:{fontSize:11,color:'#64748b',marginBottom:8}},E('span',{className:'badge b-blue',style:{marginRight:6}},'견적 '+order.quoteNo),'에서 전환된 수주입니다'),
     hasContact&&E('div',{style:{display:'flex',flexWrap:'wrap',alignItems:'center',gap:14,fontSize:12,background:'#fff',border:'1px solid #e2e8f0',borderRadius:6,padding:'7px 12px',marginBottom:10}},
       E('span',{style:{fontSize:11,fontWeight:700,color:'#64748b'}},'고객사 담당자'),
       order.contactName&&E('span',{style:{fontWeight:600,color:'#1e293b'}},'👤 '+order.contactName),
@@ -525,12 +558,12 @@ function ExpandedDetail({order,onUpdate}){
 // ── OrderModal ───────────────────────────────────────────
 function OrderModal({order,onSave,onClose,managers,clients,orders,year}){
   const E=React.createElement;
-  const[f,setF]=useState(order?{...order,currency:order.currency||'KRW'}:{id:'',orderNo:'',orderType:'구두발주',clientName:'',contactName:'',contactPhone:'',contactEmail:'',description:'',manager:'김경래',startDate:'',endDate:'',projectAmount:0,currency:'KRW',note:'',payments:[mkP("계약금",0),mkP("잔금",0)],subcontractors:[]});
-  const sf=(k,v)=>setF(x=>({...x,[k]:v}));
-  const autoOrderNo=(clientName)=>{
+  const isNewOrder=!(order&&order.id);
+  // 수주번호 계산: 시작일 연도(없으면 선택 연도, 그것도 없으면 올해) + 거래처 번호 + 그 연도의 다음 순번
+  const calcOrderNo=(clientName,startDate,fallback)=>{
     const cl=(clients||[]).find(c=>c.name===clientName);
-    if(!cl)return f.orderNo;
-    const baseYr=(f.startDate&&/^\d{4}/.test(f.startDate))?f.startDate.slice(0,4):(/^\d{4}$/.test(year||'')?year:String(new Date().getFullYear()));
+    if(!cl)return fallback;
+    const baseYr=/^(19|20)\d{2}/.test(startDate||'')?startDate.slice(0,4):(/^\d{4}$/.test(year||'')?year:String(new Date().getFullYear()));
     const yr=baseYr.slice(2);
     const code=cl.code.padStart(2,'0');
     // 같은 연도(앞 2자리) 수주의 순번 중 최댓값 기준 → 연도마다 001부터 시작
@@ -543,9 +576,31 @@ function OrderModal({order,onSave,onClose,managers,clients,orders,year}){
     const nextSeq=String(maxSeq+1).padStart(3,'0');
     return yr+code+'-'+nextSeq;
   };
+  const[f,setF]=useState(()=>{
+    if(order){
+      const o={...order,currency:order.currency||'KRW'};
+      // 견적에서 넘어온 신규 수주: 거래처가 이미 정해져 있으므로 열 때 번호를 생성
+      if(!o.id&&!o.orderNo&&o.clientName)o.orderNo=calcOrderNo(o.clientName,o.startDate,'');
+      return o;
+    }
+    return {id:'',orderNo:'',orderType:'구두발주',clientName:'',contactName:'',contactPhone:'',contactEmail:'',description:'',manager:'김경래',startDate:'',endDate:'',projectAmount:0,currency:'KRW',note:'',payments:[mkP("계약금",0),mkP("잔금",0)],subcontractors:[]};
+  });
+  const sf=(k,v)=>setF(x=>({...x,[k]:v}));
+  // 마지막으로 자동 생성한 번호. 사용자가 직접 고치면 값이 달라져 자동 재생성 대상에서 빠진다.
+  const autoNo=useRef(isNewOrder?f.orderNo:null);
   const onClientChange=(name)=>{
-    const newNo=autoOrderNo(name);
+    const newNo=calcOrderNo(name,f.startDate,f.orderNo);
+    if(isNewOrder)autoNo.current=newNo;
     setF(x=>({...x,clientName:name,orderNo:newNo}));
+  };
+  // 신규 수주에서 시작일 연도가 바뀌면 그 연도 기준으로 수주번호를 다시 생성
+  const onStartChange=(v)=>{
+    let orderNo=f.orderNo;
+    if(isNewOrder&&f.clientName&&f.orderNo&&f.orderNo===autoNo.current){
+      const nn=calcOrderNo(f.clientName,v,f.orderNo);
+      if(nn.slice(0,2)!==f.orderNo.slice(0,2)){orderNo=nn;autoNo.current=nn;}
+    }
+    setF(x=>({...x,startDate:v,orderNo}));
   };
   const GISENG_LIST=['1차기성','2차기성','3차기성','4차기성','5차기성'];
   // 항목 추가 (PAY_TYPES 드롭다운으로 자유 선택)
@@ -568,7 +623,8 @@ function OrderModal({order,onSave,onClose,managers,clients,orders,year}){
   return E('div',{className:'modal-bg'},
     E('div',{className:'modal'},
       E('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:18}},
-        E('div',{style:{fontSize:15,fontWeight:700}},order?.id?'수주 수정':'신규 수주 등록'),
+        E('div',{style:{fontSize:15,fontWeight:700}},order?.id?'수주 수정':'신규 수주 등록',
+          f.quoteNo&&E('span',{className:'badge b-blue',style:{marginLeft:8,verticalAlign:'middle'}},'견적 '+f.quoteNo+(order?.id?'':' 에서 전환'))),
         E('button',{className:'btn sm',onClick:onClose},'✕')
       ),
       E('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:10,marginBottom:12}},
@@ -604,7 +660,7 @@ function OrderModal({order,onSave,onClose,managers,clients,orders,year}){
       ),
       E('div',{style:{marginBottom:10}},lbl('수행내용'),E('input',{style:iS,value:f.description,onChange:e=>sf('description',e.target.value)})),
       E('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:10}},
-        E('div',null,lbl('시작일'),E('input',{type:'date',style:iS,value:f.startDate,onChange:e=>sf('startDate',e.target.value)})),
+        E('div',null,lbl('시작일'),E('input',{type:'date',style:iS,value:f.startDate,onChange:e=>onStartChange(e.target.value)})),
         E('div',null,lbl('종료일'),E('input',{type:'date',style:iS,value:f.endDate,onChange:e=>sf('endDate',e.target.value)}))
       ),
       E('div',{style:{marginBottom:14}},lbl('비고'),
@@ -710,19 +766,22 @@ function DeleteModal({message,onConfirm,onClose}){
 }
 
 // ── YearSelect ────────────────────────────────────────────
-function YearSelect({orders,onSelect}){
+// 수주현황·견적현황 공용. yearOf/amountOf 를 넘기면 다른 목록에도 쓸 수 있다.
+function YearSelect({orders,onSelect,title,yearOf,amountOf}){
   const E=React.createElement;
   const cy=new Date().getFullYear();
-  // 올해와 내년은 수주가 없어도 항상 선택지로 노출 (미리 준비)
-  const years=[...new Set([...orders.map(o=>o.startDate?.slice(0,4)||'미정'),String(cy),String(cy+1)])].sort((a,b)=>b.localeCompare(a));
+  const yOf=yearOf||(o=>o.startDate?.slice(0,4)||'미정');
+  const aOf=amountOf||(o=>o.projectAmount||0);
+  // 올해와 내년은 건이 없어도 항상 선택지로 노출 (미리 준비)
+  const years=[...new Set([...orders.map(yOf),String(cy),String(cy+1)])].sort((a,b)=>b.localeCompare(a));
   return E('div',null,
-    E('div',{style:{fontSize:14,fontWeight:700,marginBottom:16}},'수주현황 — 연도 선택'),
+    E('div',{style:{fontSize:14,fontWeight:700,marginBottom:16}},title||'수주현황 — 연도 선택'),
     E('div',{style:{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:12}},
       ...years.map(yr=>{
-        const yrOrders=orders.filter(o=>(o.startDate?.slice(0,4)||'미정')===yr);
+        const yrOrders=orders.filter(o=>yOf(o)===yr);
         const cnt=yrOrders.length;
-        const totKRW=yrOrders.filter(o=>o.currency!=='USD').reduce((s,o)=>s+(o.projectAmount||0),0);
-        const totUSD=yrOrders.filter(o=>o.currency==='USD').reduce((s,o)=>s+(o.projectAmount||0),0);
+        const totKRW=yrOrders.filter(o=>o.currency!=='USD').reduce((s,o)=>s+aOf(o),0);
+        const totUSD=yrOrders.filter(o=>o.currency==='USD').reduce((s,o)=>s+aOf(o),0);
         return E('div',{key:yr,onClick:()=>onSelect(yr),style:{background:'#fff',border:'1px solid #e2e8f0',borderRadius:10,padding:'20px 16px',cursor:'pointer',textAlign:'center',transition:'box-shadow .15s'},
           onMouseEnter:e=>{e.currentTarget.style.boxShadow='0 4px 12px rgba(30,64,175,.15)';e.currentTarget.style.borderColor='#1e40af';},
           onMouseLeave:e=>{e.currentTarget.style.boxShadow='';e.currentTarget.style.borderColor='#e2e8f0';}},
@@ -737,10 +796,13 @@ function YearSelect({orders,onSelect}){
 }
 
 // ── OrderList ────────────────────────────────────────────
-function OrderList({orders,saveOrders,managers,clients}){
+function OrderList({orders,saveOrders,managers,clients,focusOrderId}){
   const E=React.createElement;
-  const[year,setYear]=useState(null);
-  const[exp,setExp]=useState({});
+  // 견적현황에서 수주번호를 눌러 넘어온 경우: 해당 연도를 열고 그 수주를 펼쳐 보여준다
+  const fo=focusOrderId?orders.find(o=>o.id===focusOrderId):null;
+  const[year,setYear]=useState(fo?(fo.startDate?.slice(0,4)||'미정'):null);
+  const[exp,setExp]=useState(fo?{[fo.id]:true}:{});
+  useEffect(()=>{if(fo){const el=document.getElementById('ord-'+fo.id);if(el)el.scrollIntoView({block:'center'});}},[]);
   const[mgr,setMgr]=useState('all');
   const[status,setStatus]=useState('all');
   const[srch,setSrch]=useState('');
@@ -860,7 +922,7 @@ function OrderList({orders,saveOrders,managers,clients}){
             E('tbody',null,...filtered.map((o,idx)=>{
               const b=oBalance(o);const[sl,sc]=getSt(o);const hasSubs=o.subcontractors.length>0;
               return E(Fragment,{key:o.id},
-                E('tr',{style:{cursor:'pointer'},onClick:()=>toggle(o.id)},
+                E('tr',{id:'ord-'+o.id,style:{cursor:'pointer'},onClick:()=>toggle(o.id)},
                   E('td',{style:{textAlign:'center',padding:'8px 4px',color:'#94a3b8',fontSize:11}},hasSubs?(exp[o.id]?'▼':'▶'):''),
                   E('td',{style:{color:'#94a3b8',fontSize:11}},idx+1),
                   E('td',{className:'mono',style:{fontSize:11,fontWeight:600,color:'#1e40af'}},o.orderNo),
@@ -902,6 +964,557 @@ function OrderList({orders,saveOrders,managers,clients}){
   );
 }
 
+
+// ── ClientCombo (거래처 입력: 목록에서 고르거나 직접 입력) ──
+// 브라우저 기본 datalist 는 목록 창이 안 뜨는 환경이 있어 목록을 직접 그린다.
+function ClientCombo({value,onChange,clients,style}){
+  const E=React.createElement;
+  const[open,setOpen]=useState(false);
+  const[hi,setHi]=useState(-1);
+  const[typed,setTyped]=useState(false);   // 열고 나서 글자를 치기 전에는 전체 목록을 보여준다
+  const boxRef=useRef(null);
+  const listRef=useRef(null);
+  const sorted=[...(clients||[])].sort((a,b)=>a.code.localeCompare(b.code)||a.name.localeCompare(b.name));
+  const q=(value||'').trim().toLowerCase();
+  const list=(!typed||!q)?sorted:sorted.filter(c=>c.name.toLowerCase().includes(q)||c.code.includes(q));
+  useEffect(()=>{
+    if(!open)return;
+    const h=e=>{if(boxRef.current&&!boxRef.current.contains(e.target))setOpen(false);};
+    document.addEventListener('mousedown',h);
+    return()=>document.removeEventListener('mousedown',h);
+  },[open]);
+  useEffect(()=>{if(open&&hi>=0&&listRef.current&&listRef.current.children[hi])listRef.current.children[hi].scrollIntoView({block:'nearest'});},[hi,open]);
+  const show=()=>{setOpen(true);setTyped(false);setHi(-1);};
+  const pick=c=>{onChange(c.name);setOpen(false);setHi(-1);};
+  const onKey=e=>{
+    if(e.key==='ArrowDown'){e.preventDefault();if(!open){show();return;}setHi(h=>Math.min(h+1,list.length-1));}
+    else if(e.key==='ArrowUp'){e.preventDefault();setHi(h=>Math.max(h-1,0));}
+    else if(e.key==='Enter'){if(e.nativeEvent&&e.nativeEvent.isComposing)return;if(open&&hi>=0&&list[hi]){e.preventDefault();pick(list[hi]);}}   // 한글 조합 확정용 Enter 는 무시
+    else if(e.key==='Escape'||e.key==='Tab'){setOpen(false);}
+  };
+  return E('div',{ref:boxRef,style:{position:'relative'}},
+    E('input',{style:{...style,paddingRight:26},value:value||'',placeholder:'클릭해서 목록에서 선택 · 없으면 직접 입력',autoComplete:'off',
+      onFocus:show,
+      onClick:()=>{if(!open)show();},
+      onChange:e=>{onChange(e.target.value);setOpen(true);setTyped(true);setHi(-1);},
+      onKeyDown:onKey}),
+    E('span',{title:'거래처 목록',onMouseDown:e=>{e.preventDefault();if(open)setOpen(false);else show();},style:{position:'absolute',right:4,top:'50%',transform:'translateY(-50%)',fontSize:9,color:'#94a3b8',cursor:'pointer',padding:'6px 5px'}},'▼'),
+    open&&E('div',{ref:listRef,onMouseDown:e=>e.preventDefault(),style:{position:'absolute',left:0,right:0,top:'100%',marginTop:2,background:'#fff',border:'1px solid #cbd5e1',borderRadius:6,boxShadow:'0 8px 24px rgba(0,0,0,.14)',maxHeight:240,overflowY:'auto',zIndex:10}},
+      list.length===0
+        ? E('div',{style:{padding:'8px 10px',fontSize:11,color:'#94a3b8'}},'일치하는 거래처가 없습니다. 입력한 이름 그대로 저장됩니다.')
+        : list.map((c,i)=>E('div',{key:c.id,onMouseDown:e=>{e.preventDefault();pick(c);},onMouseEnter:()=>setHi(i),style:{padding:'6px 10px',fontSize:12,cursor:'pointer',display:'flex',gap:8,alignItems:'center',background:i===hi?'#eff6ff':'#fff'}},
+            E('span',{className:'mono',style:{color:'#94a3b8',fontSize:11,flexShrink:0}},'['+c.code+']'),
+            E('span',{style:{fontWeight:c.name===value?700:400,color:c.name===value?'#1e40af':'#1e293b'}},c.name)))
+    )
+  );
+}
+
+// ── QuoteModal (견적 등록/수정) ───────────────────────────
+function QuoteModal({quote,quotes,orders,onSave,onClose,managers,clients,year}){
+  const E=React.createElement;
+  const isNew=!(quote&&quote.id);
+  const cyStr=today.slice(0,4);
+  const[f,setF]=useState(()=>{
+    if(!isNew){
+      const revs=qRevs(quote).length?qRevs(quote).map(r=>({...r})):[{id:uid(),date:quote.submitDate||'',amount:0,memo:''}];
+      return {...quote,currency:quote.currency||'KRW',revisions:revs};
+    }
+    const selYr=/^\d{4}$/.test(year||'')?year:cyStr;
+    const d=selYr===cyStr?today:'';   // 다른 연도 목록에서 추가하면 제출일은 직접 입력
+    return {id:'',quoteNo:makeQuoteNo(quotes,d||selYr+'-01-01'),submitDate:d,clientName:'',contactName:'',contactPhone:'',contactEmail:'',description:'',manager:(managers&&managers[0])||'',currency:'KRW',revisions:[{id:uid(),date:d,amount:0,memo:''}],validUntil:'',status:'제출',lostReason:'',lostNote:'',decidedDate:'',note:''};
+  });
+  const sf=(k,v)=>setF(x=>({...x,[k]:v}));
+  // 마지막으로 자동 생성한 번호. 직접 고친 번호는 값이 달라져 자동 재생성 대상에서 빠진다.
+  const autoNo=useRef(isNew?f.quoteNo:null);
+  // 제출일 = 1차 날짜. 신규 견적은 제출 연도가 바뀌면 견적번호도 그 연도 기준으로 다시 생성
+  const setSubmit=v=>{
+    let quoteNo=f.quoteNo;
+    if(isNew&&/^(19|20)\d{2}/.test(v||'')&&f.quoteNo===autoNo.current&&f.quoteNo.slice(1,3)!==v.slice(2,4)){quoteNo=makeQuoteNo(quotes,v);autoNo.current=quoteNo;}
+    setF(x=>({...x,submitDate:v,quoteNo,revisions:x.revisions.map((r,i)=>i===0?{...r,date:v}:r)}));
+  };
+  const upRev=(id,k,v)=>setF(x=>({...x,revisions:x.revisions.map(r=>r.id===id?{...r,[k]:v}:r)}));
+  const addRev=()=>setF(x=>{const last=x.revisions[x.revisions.length-1];return {...x,revisions:[...x.revisions,{id:uid(),date:today,amount:last?last.amount:0,memo:''}]};});
+  const rmRev=id=>setF(x=>({...x,revisions:x.revisions.filter((r,i)=>i===0||r.id!==id)}));
+  const linked=f.status==='수주';
+  const linkedOrder=linked?(orders||[]).find(o=>o.id===f.orderId):null;
+  const unlink=()=>setF(x=>({...x,status:'제출',orderId:'',orderNo:'',decidedDate:''}));
+  const doSave=()=>{
+    const no=(f.quoteNo||'').trim();
+    if(!no){alert('견적번호를 입력하세요.');return;}
+    if((quotes||[]).some(q=>q.id!==f.id&&(q.quoteNo||'').trim()===no)){alert('이미 사용 중인 견적번호입니다: '+no);return;}
+    if(!f.submitDate){alert('제출일을 입력하세요.');return;}
+    if(!(f.clientName||'').trim()){alert('거래처를 입력하세요.');return;}
+    onSave({...f,quoteNo:no,clientName:f.clientName.trim()});
+  };
+  const cl=(clients||[]).find(c=>c.name===(f.clientName||'').trim());
+  const mgrList=(!f.manager||(managers||[]).includes(f.manager))?(managers||[]):[f.manager,...(managers||[])];
+  const iS={background:'#f8fafc',border:'1px solid #e2e8f0',borderRadius:6,padding:'6px 9px',color:'#1e293b',fontSize:12,fontFamily:'inherit',outline:'none',width:'100%'};
+  const wS={...iS,background:'#fff'};
+  const lbl=t=>E('div',{style:{fontSize:11,color:'#64748b',marginBottom:3}},t);
+  const curBtn=(cur,sym,color)=>E('button',{onClick:()=>sf('currency',cur),style:{padding:'3px 10px',border:'none',cursor:'pointer',fontSize:12,fontFamily:'inherit',fontWeight:f.currency===cur?700:400,background:f.currency===cur?color:'#f8fafc',color:f.currency===cur?'#fff':'#64748b'}},sym);
+  const REV_GRID='48px 140px 1fr 1.5fr 30px';
+  const hd=(t,al)=>E('div',{style:{fontSize:10,color:'#94a3b8',fontWeight:600,textAlign:al||'left'}},t);
+  return E('div',{className:'modal-bg'},
+    E('div',{className:'modal'},
+      E('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:18}},
+        E('div',{style:{fontSize:15,fontWeight:700}},isNew?'신규 견적 등록':'견적 수정'),
+        E('button',{className:'btn sm',onClick:onClose},'✕')
+      ),
+      E('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:10,marginBottom:10}},
+        E('div',null,lbl('견적번호 (자동생성)'),E('input',{style:{...iS,fontWeight:600,color:'#1e40af'},value:f.quoteNo,onChange:e=>sf('quoteNo',e.target.value)})),
+        E('div',null,lbl('제출일'),E('input',{type:'date',style:iS,value:f.submitDate||'',onChange:e=>setSubmit(e.target.value)})),
+        E('div',null,lbl('담당자'),E('select',{style:iS,value:f.manager,onChange:e=>sf('manager',e.target.value)},...mgrList.map(m=>E('option',{key:m},m))))
+      ),
+      E('div',{style:{display:'grid',gridTemplateColumns:'2fr 1fr',gap:10,marginBottom:10}},
+        E('div',null,lbl('거래처 (목록에서 고르거나 직접 입력)'),
+          E(ClientCombo,{value:f.clientName,onChange:v=>sf('clientName',v),clients,style:iS}),
+          (f.clientName||'').trim()&&E('div',{style:{fontSize:10,marginTop:3,color:cl?'#059669':'#d97706'}},cl?'✓ 등록 거래처 ['+cl.code+']':'미등록 업체 · 수주 전환 시 거래처로 등록됩니다')
+        ),
+        E('div',null,lbl('유효기간 (선택)'),E('input',{type:'date',style:iS,value:f.validUntil||'',onChange:e=>sf('validUntil',e.target.value)}))
+      ),
+      E('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr 1.4fr',gap:10,marginBottom:10}},
+        E('div',null,lbl('고객사 담당자'),E('input',{style:iS,value:f.contactName||'',onChange:e=>sf('contactName',e.target.value),placeholder:'이름 / 직급'})),
+        E('div',null,lbl('담당자 연락처'),E('input',{style:iS,type:'tel',value:f.contactPhone||'',onChange:e=>sf('contactPhone',e.target.value),placeholder:'010-0000-0000'})),
+        E('div',null,lbl('담당자 메일'),E('input',{style:iS,type:'email',value:f.contactEmail||'',onChange:e=>sf('contactEmail',e.target.value),placeholder:'name@company.com'}))
+      ),
+      E('div',{style:{marginBottom:14}},lbl('견적명'),E('input',{style:iS,value:f.description||'',onChange:e=>sf('description',e.target.value)})),
+      E('div',{style:{marginBottom:14}},
+        E('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}},
+          E('div',{style:{display:'flex',alignItems:'center',gap:10}},
+            E('div',{className:'sec-lbl',style:{marginBottom:0}},'견적금액 (차수별 이력)'),
+            E('div',{style:{display:'flex',borderRadius:6,overflow:'hidden',border:'1px solid #e2e8f0'}},curBtn('KRW','₩','#1e40af'),curBtn('USD','$','#059669'))
+          ),
+          E('button',{className:'btn sm',onClick:addRev},'+ 금액 변경')
+        ),
+        E('div',{style:{display:'grid',gridTemplateColumns:REV_GRID,gap:6,marginBottom:4,padding:'0 2px'}},hd('차수','center'),hd('날짜'),hd('금액','right'),hd('메모'),E('div')),
+        ...f.revisions.map((r,i)=>E('div',{key:r.id,style:{display:'grid',gridTemplateColumns:REV_GRID,gap:6,marginBottom:6,alignItems:'center'}},
+          E('div',{style:{fontSize:12,fontWeight:600,color:'#1e40af',textAlign:'center'}},(i+1)+'차'),
+          E('input',{type:'date',style:wS,value:r.date||'',title:i===0?'1차 날짜 = 제출일':'',onChange:e=>i===0?setSubmit(e.target.value):upRev(r.id,'date',e.target.value)}),
+          E(FmtInput,{value:r.amount||0,onChange:v=>upRev(r.id,'amount',v),style:wS,placeholder:f.currency==='USD'?'USD 금액':'원화 금액'}),
+          E('input',{style:wS,value:r.memo||'',onChange:e=>upRev(r.id,'memo',e.target.value),placeholder:i===0?'예) 최초 제출':'예) 네고 반영, 사양 변경'}),
+          i>0?E('button',{className:'btn sm dng',style:{padding:'4px 8px'},title:'이 차수 삭제',onClick:()=>rmRev(r.id)},'✕'):E('div')
+        )),
+        E('div',{style:{fontSize:12,color:'#64748b',marginTop:4,paddingTop:8,borderTop:'1px solid #f1f5f9'}},
+          '현재 견적금액 ',E('strong',{style:{color:'#1e293b'}},fmtCur(qAmount(f),f.currency)),
+          f.revisions.length>1&&E('span',{style:{color:'#94a3b8'}},' ('+f.revisions.length+'차 기준)')
+        )
+      ),
+      linked
+        ? E('div',{style:{display:'flex',alignItems:'center',gap:10,background:'#f0fdf4',border:'1px solid #bbf7d0',borderRadius:6,padding:'8px 12px',fontSize:12,marginBottom:10}},
+            E('span',{className:'badge b-green'},'수주'),
+            E('span',null,linkedOrder?'수주번호 '+(linkedOrder.orderNo||'(번호없음)')+' 로 수주현황에서 관리 중':'연결된 수주'+(f.orderNo?' '+f.orderNo:'')+' 가 수주현황에 없습니다'),
+            E('button',{className:'btn sm',style:{marginLeft:'auto',background:'#fff'},title:'저장하면 적용됩니다. 수주는 삭제되지 않습니다.',onClick:unlink},'연결 해제')
+          )
+        : E('div',{style:{display:'grid',gridTemplateColumns:'110px 150px 140px 1fr',gap:10,marginBottom:10}},
+            E('div',null,lbl('상태'),E('select',{style:iS,value:f.status,onChange:e=>sf('status',e.target.value)},...QUOTE_STATUS.map(s=>E('option',{key:s},s)))),
+            f.status==='실주'&&E('div',null,lbl('실주 사유'),E('select',{style:iS,value:f.lostReason||'',onChange:e=>sf('lostReason',e.target.value)},E('option',{value:''},'-- 선택 --'),...LOST_REASONS.map(s=>E('option',{key:s},s)))),
+            f.status==='실주'&&E('div',null,lbl('실주일'),E('input',{type:'date',style:iS,value:f.decidedDate||today,onChange:e=>sf('decidedDate',e.target.value)})),
+            f.status==='실주'&&E('div',null,lbl('실주 메모'),E('input',{style:iS,value:f.lostNote||'',onChange:e=>sf('lostNote',e.target.value),placeholder:'예) 타사 대비 가격 차이'}))
+          ),
+      E('div',{style:{marginBottom:20}},lbl('비고'),
+        E('textarea',{
+          value:f.note||'',
+          onChange:e=>{sf('note',e.target.value);e.target.style.height='auto';e.target.style.height=e.target.scrollHeight+'px';},
+          ref:el=>{if(el){el.style.height='auto';el.style.height=el.scrollHeight+'px';}},
+          rows:2,
+          placeholder:'여러 줄 입력 가능 (Enter로 줄바꿈)',
+          style:{...iS,minHeight:40,lineHeight:1.5,resize:'vertical',overflow:'hidden'}
+        })
+      ),
+      E('div',{style:{display:'flex',justifyContent:'flex-end',gap:8}},
+        E('button',{className:'btn',onClick:onClose},'취소'),
+        E('button',{className:'btn pri',onClick:doSave},'저장')
+      )
+    )
+  );
+}
+
+// ── QuoteDetail (견적 행 펼침) ────────────────────────────
+function QuoteDetail({quote,order}){
+  const E=React.createElement;
+  const q=quote;const revs=qRevs(q);
+  const hasContact=!!(q.contactName||q.contactPhone||q.contactEmail);
+  const cLink={color:'#1e40af',textDecoration:'none',fontWeight:500};
+  const strong=t=>E('strong',{style:{color:'#1e293b'}},t);
+  return E('div',{className:'exp-area'},
+    hasContact&&E('div',{style:{display:'flex',flexWrap:'wrap',alignItems:'center',gap:14,fontSize:12,background:'#fff',border:'1px solid #e2e8f0',borderRadius:6,padding:'7px 12px',marginBottom:10}},
+      E('span',{style:{fontSize:11,fontWeight:700,color:'#64748b'}},'고객사 담당자'),
+      q.contactName&&E('span',{style:{fontWeight:600,color:'#1e293b'}},'👤 '+q.contactName),
+      q.contactPhone&&E('a',{href:'tel:'+q.contactPhone.replace(/[^0-9+]/g,''),style:cLink},'📞 '+q.contactPhone),
+      q.contactEmail&&E('a',{href:'mailto:'+q.contactEmail,style:cLink},'✉ '+q.contactEmail)
+    ),
+    E('div',{className:'sec-lbl'},'견적금액 이력'),
+    E('table',{style:{background:'#fff',marginBottom:10}},
+      E('thead',null,E('tr',null,...['차수','날짜','견적금액','증감','메모'].map(h=>E('th',{key:h,style:['견적금액','증감'].includes(h)?{textAlign:'right'}:{}},h)))),
+      E('tbody',null,...revs.map((r,i)=>{
+        const d=i>0?(r.amount||0)-(revs[i-1].amount||0):null;
+        return E('tr',{key:r.id||i},
+          E('td',{style:{fontWeight:600,color:'#1e40af',width:60}},(i+1)+'차'),
+          E('td',{style:{width:110,color:'#64748b'}},r.date||'—'),
+          E('td',{className:'mono',style:{textAlign:'right',width:160,fontWeight:i===revs.length-1?700:400}},fmtCur(r.amount,q.currency)),
+          E('td',{className:'mono',style:{textAlign:'right',width:160,color:d===null||d===0?'#94a3b8':d<0?'#dc2626':'#059669'}},d===null?'—':d===0?'변동 없음':(d>0?'+':'−')+fmtCur(Math.abs(d),q.currency)),
+          E('td',{style:{color:'#64748b'}},r.memo||'')
+        );
+      }))
+    ),
+    E('div',{style:{display:'flex',flexWrap:'wrap',gap:18,fontSize:12,color:'#64748b'}},
+      q.validUntil&&E('span',null,'유효기간 ',strong(q.validUntil)),
+      q.status==='수주'&&E('span',null,'수주 전환 ',strong(q.decidedDate||'—'),order?' · 수주번호 ':' · 연결된 수주가 수주현황에 없습니다',order&&strong(order.orderNo||'(번호없음)')),
+      q.status==='실주'&&E('span',null,'실주 ',strong(q.decidedDate||'—'),' · 사유 ',strong(q.lostReason||'미입력'),q.lostNote?' · '+q.lostNote:'')
+    ),
+    q.note&&E('div',{style:{fontSize:12,color:'#475569',marginTop:8,whiteSpace:'pre-wrap'}},'비고: '+q.note)
+  );
+}
+
+// ── QuoteConvertModal (수주 전환: 방법 선택 · 미등록 거래처 등록 · 기존 수주 연결) ──
+function QuoteConvertModal({quote,orders,clients,onNewOrder,onLink,onClose}){
+  const E=React.createElement;
+  const q=quote;
+  const registered=(clients||[]).some(c=>c.name===q.clientName);
+  const[step,setStep]=useState('choose');   // choose | client | link
+  const[code,setCode]=useState(()=>nextClientCode(clients));
+  const[name,setName]=useState(q.clientName||'');
+  const[sel,setSel]=useState('');
+  const iS={background:'#f8fafc',border:'1px solid #e2e8f0',borderRadius:6,padding:'6px 9px',color:'#1e293b',fontSize:12,fontFamily:'inherit',outline:'none',width:'100%'};
+  const lbl=t=>E('div',{style:{fontSize:11,color:'#64748b',marginBottom:3}},t);
+  // 다른 견적에 이미 연결된 수주는 후보에서 제외
+  const cand=(orders||[]).filter(o=>!o.quoteId||o.quoteId===q.id).sort((a,b)=>(b.orderNo||'').localeCompare(a.orderNo||''));
+  const same=cand.filter(o=>o.clientName===q.clientName), rest=cand.filter(o=>o.clientName!==q.clientName);
+  const short=s=>{s=s||'';return s.length>28?s.slice(0,28)+'…':s;};
+  const optLabel=o=>(o.orderNo||'(번호없음)')+' · '+(o.clientName||'')+' · '+short(o.description)+(o.projectAmount?' · '+fmtCur(o.projectAmount,o.currency):'');
+  const regNext=()=>{
+    const nm=name.trim(),cd=code.trim();
+    if(!nm){alert('상호명을 입력하세요.');return;}
+    if(!cd){alert('거래처 번호를 입력하세요.');return;}
+    onNewOrder({code:cd,name:nm});
+  };
+  const choiceBtn=(title,desc,onClick,primary)=>E('button',{onClick,style:{display:'block',width:'100%',textAlign:'left',padding:'14px 16px',marginBottom:10,borderRadius:8,cursor:'pointer',fontFamily:'inherit',border:'1px solid '+(primary?'#1e40af':'#e2e8f0'),background:primary?'#eff6ff':'#fff'}},
+    E('div',{style:{fontSize:13,fontWeight:700,color:primary?'#1e40af':'#1e293b',marginBottom:3}},title),
+    E('div',{style:{fontSize:11,color:'#64748b',lineHeight:1.5}},desc));
+  return E('div',{className:'modal-bg',onClick:e=>{if(e.target===e.currentTarget)onClose();}},
+    E('div',{className:'modal',style:{maxWidth:520}},
+      E('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:14}},
+        E('div',{style:{fontSize:15,fontWeight:700}},'수주 전환'),
+        E('button',{className:'btn sm',onClick:onClose},'✕')
+      ),
+      E('div',{style:{background:'#f8fafc',border:'1px solid #e2e8f0',borderRadius:8,padding:'10px 14px',marginBottom:16,fontSize:12,lineHeight:1.7}},
+        E('div',null,E('span',{className:'mono',style:{fontWeight:700,color:'#1e40af',marginRight:8}},q.quoteNo),E('strong',null,q.clientName)),
+        E('div',{style:{color:'#64748b'}},(q.description||'견적명 없음')+' · ',E('strong',{style:{color:'#1e293b'}},fmtCur(qAmount(q),q.currency)))
+      ),
+      step==='choose'&&E(Fragment,null,
+        choiceBtn('새 수주로 등록','수주 등록 창이 이 견적 내용으로 채워져 열립니다. 시작일과 수금 구조를 넣고 저장하면 수주현황에 추가됩니다.',()=>registered?onNewOrder(null):setStep('client'),true),
+        choiceBtn('이미 등록된 수주에 연결','수주현황에 이미 있는 수주와 이 견적을 묶습니다. 새 수주는 만들지 않습니다.',()=>setStep('link'),false)
+      ),
+      step==='client'&&E(Fragment,null,
+        E('div',{style:{fontSize:12,color:'#92400e',background:'#fffbeb',border:'1px solid #fde68a',borderRadius:6,padding:'9px 12px',marginBottom:12,lineHeight:1.6}},
+          E('strong',null,q.clientName),' 은(는) 거래처 관리에 없습니다. 수주번호에 거래처 번호가 들어가므로 먼저 거래처로 등록합니다.'),
+        E('div',{style:{display:'grid',gridTemplateColumns:'1fr 2fr',gap:10,marginBottom:18}},
+          E('div',null,lbl('거래처 번호'),E('input',{style:iS,value:code,onChange:e=>setCode(e.target.value)})),
+          E('div',null,lbl('상호명'),E('input',{style:iS,value:name,onChange:e=>setName(e.target.value)}))
+        ),
+        E('div',{style:{display:'flex',justifyContent:'flex-end',gap:8}},
+          E('button',{className:'btn',onClick:()=>setStep('choose')},'뒤로'),
+          E('button',{className:'btn pri',onClick:regNext},'등록하고 계속')
+        )
+      ),
+      step==='link'&&E(Fragment,null,
+        E('div',{style:{marginBottom:18}},lbl('연결할 수주'),
+          E('select',{style:iS,value:sel,onChange:e=>setSel(e.target.value)},
+            E('option',{value:''},'-- 수주 선택 --'),
+            same.length>0&&E('optgroup',{label:'같은 거래처 ('+q.clientName+')'},...same.map(o=>E('option',{key:o.id,value:o.id},optLabel(o)))),
+            rest.length>0&&E('optgroup',{label:same.length?'그 외 수주':'전체 수주'},...rest.map(o=>E('option',{key:o.id,value:o.id},optLabel(o))))
+          )
+        ),
+        E('div',{style:{display:'flex',justifyContent:'flex-end',gap:8}},
+          E('button',{className:'btn',onClick:()=>setStep('choose')},'뒤로'),
+          E('button',{className:'btn pri',disabled:!sel,style:sel?{}:{opacity:.5,cursor:'not-allowed'},onClick:()=>sel&&onLink(sel)},'연결')
+        )
+      )
+    )
+  );
+}
+
+// ── QuoteList (견적현황) ─────────────────────────────────
+function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,managers,goOrder,focusQuoteId}){
+  const E=React.createElement;
+  // 대시보드에서 견적을 눌러 넘어온 경우: 해당 연도를 열고 그 견적을 펼쳐 보여준다
+  const fq=focusQuoteId?quotes.find(q=>q.id===focusQuoteId):null;
+  const[year,setYear]=useState(fq?qYear(fq):null);
+  const[exp,setExp]=useState(fq?{[fq.id]:true}:{});
+  const[mgr,setMgr]=useState('all');
+  const[status,setStatus]=useState('all');
+  const[srch,setSrch]=useState('');
+  const[modal,setModal]=useState(null);
+  const[delTarget,setDelTarget]=useState(null);
+  const[conv,setConv]=useState(null);       // {q,step:'choose'} | {q,step:'order',draft}
+  const[notice,setNotice]=useState(null);   // {text,orderId}
+  const[sortKey,setSortKey]=useState('no');
+  const[sortDir,setSortDir]=useState('asc');
+  useEffect(()=>{if(fq){const el=document.getElementById('quote-'+fq.id);if(el)el.scrollIntoView({block:'center'});}},[]);
+  useEffect(()=>{if(!notice)return;const t=setTimeout(()=>setNotice(null),10000);return()=>clearTimeout(t);},[notice]);
+  const toggle=id=>setExp(e=>({...e,[id]:!e[id]}));
+  const handleSort=key=>{if(sortKey===key){setSortDir(d=>d==='asc'?'desc':'asc');}else{setSortKey(key);setSortDir('asc');}};
+  const sortIcon=key=>{if(sortKey!==key)return' ↕';return sortDir==='asc'?' ↑':' ↓';};
+  const thS=(extra={})=>({cursor:'pointer',userSelect:'none',whiteSpace:'nowrap',...extra});
+  const orderOf=q=>q.orderId?orders.find(o=>o.id===q.orderId):null;
+
+  if(!year) return E(YearSelect,{orders:quotes,onSelect:yr=>{setYear(yr);setExp({});setSrch('');setMgr('all');setStatus('all');},title:'견적현황 — 연도 선택',yearOf:qYear,amountOf:qAmount});
+
+  const yearQuotes=quotes.filter(q=>qYear(q)===year);
+  const filtered=yearQuotes.filter(q=>{
+    if(mgr!=='all'&&q.manager!==mgr)return false;
+    if(status!=='all'&&q.status!==status)return false;
+    if(srch){const s=srch.toLowerCase();if(![q.quoteNo,q.clientName,q.description,q.contactName].some(v=>(v||'').toLowerCase().includes(s)))return false;}
+    return true;
+  }).sort((a,b)=>{
+    let va,vb;
+    if(sortKey==='date'){va=a.submitDate||'';vb=b.submitDate||'';}
+    else if(sortKey==='client'){va=a.clientName||'';vb=b.clientName||'';}
+    else if(sortKey==='manager'){va=a.manager||'';vb=b.manager||'';}
+    else if(sortKey==='amount'){va=qAmount(a);vb=qAmount(b);}
+    else if(sortKey==='status'){const OD={'제출':0,'보류':1,'수주':2,'실주':3};va=OD[a.status]??9;vb=OD[b.status]??9;}
+    else{va=quoteSeq(a);vb=quoteSeq(b);}
+    if(typeof va==='string')return sortDir==='asc'?va.localeCompare(vb):vb.localeCompare(va);
+    return sortDir==='asc'?va-vb:vb-va;
+  });
+
+  const save=nq=>{
+    const old=quotes.find(x=>x.id===nq.id);
+    const rec={...nq};
+    if(rec.status!=='실주'){rec.lostReason='';rec.lostNote='';}
+    if(rec.status==='제출'||rec.status==='보류')rec.decidedDate='';
+    if(rec.status==='실주'&&!rec.decidedDate)rec.decidedDate=today;
+    if(rec.status!=='수주'){delete rec.orderId;delete rec.orderNo;}
+    if(old){
+      saveQuotes(quotes.map(x=>x.id===rec.id?rec:x));
+      // 연결된 수주 쪽 표시도 맞춘다: 연결 해제 시 제거, 견적번호가 바뀌면 갱신
+      if(old.orderId&&orders.some(o=>o.id===old.orderId&&o.quoteId===old.id)){
+        if(!rec.orderId)saveOrders(orders.map(o=>o.id===old.orderId?stripQuoteLink(o):o));
+        else if(old.quoteNo!==rec.quoteNo)saveOrders(orders.map(o=>o.id===old.orderId?{...o,quoteNo:rec.quoteNo}:o));
+      }
+    } else {
+      rec.id=uid();
+      saveQuotes([...quotes,rec]);
+    }
+    setModal(null);
+    if(qYear(rec)!==year)setYear(qYear(rec));
+  };
+  const confirmDel=()=>{
+    const q=delTarget;
+    saveQuotes(quotes.filter(x=>x.id!==q.id));
+    if(q.orderId&&orders.some(o=>o.id===q.orderId&&o.quoteId===q.id))saveOrders(orders.map(o=>o.id===q.orderId?stripQuoteLink(o):o));
+    setDelTarget(null);
+  };
+  // ── 수주 전환 ──
+  const mkDraft=q=>({id:'',orderNo:'',orderType:'구두발주',clientName:q.clientName,contactName:q.contactName||'',contactPhone:q.contactPhone||'',contactEmail:q.contactEmail||'',description:q.description||'',manager:q.manager||(managers&&managers[0])||'',startDate:'',endDate:'',projectAmount:qAmount(q),currency:q.currency||'KRW',note:'',payments:[mkP('계약금',0),mkP('잔금',0)],subcontractors:[],quoteId:q.id,quoteNo:q.quoteNo});
+  // 새 수주로 등록. reg 가 있으면 미등록 거래처를 먼저 거래처 관리에 추가한다.
+  const startNewOrder=(q,reg)=>{
+    let nq=q;
+    if(reg){
+      if(!clients.some(c=>c.name===reg.name))saveClients([...clients,{id:uid(),code:reg.code,name:reg.name,ceo:'',phone:'',email:'',address:'',note:'',bizNo:''}]);
+      if(reg.name!==q.clientName){nq={...q,clientName:reg.name};saveQuotes(quotes.map(x=>x.id===q.id?nq:x));}
+    }
+    setConv({q:nq,step:'order',draft:mkDraft(nq)});
+  };
+  const convSave=o=>{
+    const q=conv.q;
+    const newO={...o,id:uid(),no:orders.reduce((m,x)=>Math.max(m,x.no||0),0)+1};
+    saveOrders([...orders,newO]);
+    saveQuotes(quotes.map(x=>x.id===q.id?{...x,status:'수주',orderId:newO.id,orderNo:newO.orderNo,decidedDate:today,lostReason:'',lostNote:''}:x));
+    setConv(null);
+    setNotice({text:q.quoteNo+' 견적을 수주번호 '+(newO.orderNo||'(번호없음)')+' 로 수주현황에 등록했습니다.',orderId:newO.id});
+  };
+  const linkOrder=(q,orderId)=>{
+    const o=orders.find(x=>x.id===orderId);if(!o)return;
+    saveOrders(orders.map(x=>x.id===orderId?{...x,quoteId:q.id,quoteNo:q.quoteNo}:x));
+    saveQuotes(quotes.map(x=>x.id===q.id?{...x,status:'수주',orderId:o.id,orderNo:o.orderNo,decidedDate:today,lostReason:'',lostNote:''}:x));
+    setConv(null);
+    setNotice({text:q.quoteNo+' 견적을 수주번호 '+(o.orderNo||'(번호없음)')+' 에 연결했습니다.',orderId:o.id});
+  };
+  const exportExcel=async()=>{
+    if(!filtered.length){alert('내보낼 견적이 없습니다.');return;}
+    try{
+      const XLSX=await loadXLSX();
+      const rows=filtered.map((q,idx)=>{
+        const revs=qRevs(q);const lo=orderOf(q);
+        return {
+          'No':idx+1,'견적번호':q.quoteNo||'','제출일':q.submitDate||'','거래처':q.clientName||'','견적명':q.description||'',
+          '담당':q.manager||'','통화':q.currency||'KRW','최초 견적금액':revs.length?(revs[0].amount||0):0,'현재 견적금액':qAmount(q),'차수':revs.length,
+          '유효기간':q.validUntil||'','상태':q.status||'','결정일':q.decidedDate||'','실주 사유':[q.lostReason,q.lostNote].filter(Boolean).join(' / '),
+          '수주번호':q.status==='수주'?(lo?(lo.orderNo||''):(q.orderNo||'')):'',
+          '고객사 담당자':q.contactName||'','담당자 연락처':q.contactPhone||'','담당자 메일':q.contactEmail||'','비고':q.note||''
+        };
+      });
+      const ws=XLSX.utils.json_to_sheet(rows);
+      ws['!cols']=[{wch:5},{wch:10},{wch:12},{wch:18},{wch:32},{wch:8},{wch:6},{wch:16},{wch:16},{wch:6},{wch:12},{wch:8},{wch:12},{wch:24},{wch:12},{wch:14},{wch:16},{wch:26},{wch:20}];
+      const wb=XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb,ws,year+'년 견적현황');
+      XLSX.writeFile(wb,'견적현황_'+year+'_'+today.replace(/-/g,'')+'.xlsx');
+    }catch(err){alert('엑셀 내보내기 실패: '+err.message);}
+  };
+  const elapsedCell=q=>{
+    const gray=t=>E('span',{style:{fontSize:11,color:'#94a3b8'}},t);
+    if(q.status==='제출'){
+      const fw=qFollow(q);
+      if(fw)return E('span',{className:'badge '+fw.cls},fw.label);
+      const el=dayDiff(qLastDate(q),today);
+      return E('span',{style:{fontSize:11,color:'#64748b'}},el===null||el<0?'—':el===0?'오늘 제출':'제출 후 '+el+'일');
+    }
+    if(q.status==='보류')return gray('—');
+    return gray(q.decidedDate?q.decidedDate.slice(5)+' 결정':'—');
+  };
+  const STATUS_OPTS=['전체','제출','보류','수주','실주'];
+  const won=yearQuotes.filter(q=>q.status==='수주').length,lost=yearQuotes.filter(q=>q.status==='실주').length;
+  const rate=won+lost>0?Math.round(won/(won+lost)*100):null;
+  const totKRW=yearQuotes.filter(q=>q.currency!=='USD').reduce((s,q)=>s+qAmount(q),0);
+  const totUSD=yearQuotes.filter(q=>q.currency==='USD').reduce((s,q)=>s+qAmount(q),0);
+  return E(Fragment,null,
+    modal&&E(QuoteModal,{quote:modal==='new'?null:modal,quotes,orders,onSave:save,onClose:()=>setModal(null),managers,clients,year}),
+    delTarget&&E(DeleteModal,{
+      message:E('span',null,'견적 ',E('strong',null,delTarget.quoteNo),' (',delTarget.clientName,' / ',E('span',{style:{color:'#1e40af'}},delTarget.description||'견적명 없음'),') 이 영구 삭제됩니다.',delTarget.status==='수주'?' 연결된 수주는 수주현황에 그대로 남습니다.':''),
+      onConfirm:confirmDel,onClose:()=>setDelTarget(null)
+    }),
+    conv&&conv.step==='choose'&&E(QuoteConvertModal,{quote:conv.q,orders,clients,onNewOrder:reg=>startNewOrder(conv.q,reg),onLink:oid=>linkOrder(conv.q,oid),onClose:()=>setConv(null)}),
+    conv&&conv.step==='order'&&E(OrderModal,{order:conv.draft,onSave:convSave,onClose:()=>setConv(null),managers,clients,orders}),
+    E('div',null,
+      E('div',{style:{display:'flex',alignItems:'center',gap:10,marginBottom:14,flexWrap:'wrap'}},
+        E('button',{className:'btn sm',onClick:()=>setYear(null)},'← 연도 선택'),
+        E('div',{style:{fontSize:16,fontWeight:700}},year+'년 견적현황'),
+        E('span',{style:{fontSize:12,color:'#64748b'}},yearQuotes.length+'건 / '+abbr(totKRW)+'원'+(totUSD>0?' · $'+Number(totUSD).toLocaleString('en-US'):'')),
+        E('span',{style:{fontSize:12,color:'#64748b'}},'수주 '+won+'건 · 실주 '+lost+'건 · 수주율 '+(rate===null?'—':rate+'%'))
+      ),
+      notice&&E('div',{style:{display:'flex',alignItems:'center',gap:10,background:'#f0fdf4',border:'1px solid #bbf7d0',color:'#166534',borderRadius:8,padding:'9px 14px',marginBottom:12,fontSize:12}},
+        E('span',null,'✓ '+notice.text),
+        goOrder&&E('button',{className:'btn sm',style:{background:'#fff'},onClick:()=>goOrder(notice.orderId)},'수주현황에서 보기'),
+        E('button',{className:'btn sm',style:{marginLeft:'auto',border:'none'},onClick:()=>setNotice(null)},'✕')
+      ),
+      E('div',{className:'toolbar'},
+        E('div',{style:{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}},
+          E('input',{className:'inp',placeholder:'견적번호/거래처/견적명 검색',value:srch,onChange:e=>setSrch(e.target.value),style:{width:200}}),
+          E('select',{className:'inp',value:mgr,onChange:e=>setMgr(e.target.value),style:{width:90}},
+            E('option',{value:'all'},'담당 전체'),
+            ...(managers||[]).map(m=>E('option',{key:m,value:m},m))
+          ),
+          E('select',{className:'inp',value:status,onChange:e=>setStatus(e.target.value),style:{width:90}},
+            ...STATUS_OPTS.map(s=>E('option',{key:s,value:s===STATUS_OPTS[0]?'all':s},s))
+          ),
+          E('span',{style:{fontSize:11,color:'#64748b'}},filtered.length+'건')
+        ),
+        E('div',{style:{display:'flex',gap:8}},
+          E('button',{className:'btn sm',onClick:exportExcel},'📊 엑셀 내보내기'),
+          E('button',{className:'btn pri',onClick:()=>setModal('new')},'+ 견적 추가')
+        )
+      ),
+      E('div',{className:'card'},
+        E('div',{style:{overflowX:'auto'}},
+          E('table',null,
+            E('thead',null,E('tr',null,
+              E('th',{style:{width:24}}),
+              E('th',{style:thS({width:36}),onClick:()=>handleSort('no')},'No'+sortIcon('no')),
+              E('th',null,'견적번호'),
+              E('th',{style:thS(),onClick:()=>handleSort('date')},'제출일'+sortIcon('date')),
+              E('th',{style:thS(),onClick:()=>handleSort('client')},'거래처'+sortIcon('client')),
+              E('th',null,'견적명'),
+              E('th',{style:thS(),onClick:()=>handleSort('manager')},'담당'+sortIcon('manager')),
+              E('th',{style:thS({textAlign:'right'}),onClick:()=>handleSort('amount')},'견적금액'+sortIcon('amount')),
+              E('th',{style:thS(),onClick:()=>handleSort('status')},'상태'+sortIcon('status')),
+              E('th',null,'경과'),
+              E('th',null,'수주번호'),
+              E('th',null)
+            )),
+            E('tbody',null,
+              filtered.length===0&&E('tr',null,E('td',{colSpan:12,style:{textAlign:'center',color:'#94a3b8',padding:'28px 12px'}},yearQuotes.length?'조건에 맞는 견적이 없습니다.':'등록된 견적이 없습니다. 오른쪽 위 "+ 견적 추가"로 시작하세요.')),
+              ...filtered.map((q,idx)=>{
+                const lo=orderOf(q);const revN=qRevs(q).length;const amt=qAmount(q);
+                return E(Fragment,{key:q.id},
+                  E('tr',{id:'quote-'+q.id,style:{cursor:'pointer'},onClick:()=>toggle(q.id)},
+                    E('td',{style:{textAlign:'center',padding:'8px 4px',color:'#94a3b8',fontSize:11}},exp[q.id]?'▼':'▶'),
+                    E('td',{style:{color:'#94a3b8',fontSize:11}},idx+1),
+                    E('td',{className:'mono',style:{fontSize:11,fontWeight:600,color:'#1e40af',whiteSpace:'nowrap'}},q.quoteNo),
+                    E('td',{style:{fontSize:11,color:'#64748b',whiteSpace:'nowrap'}},q.submitDate||'—'),
+                    E('td',{style:{fontWeight:500,maxWidth:130,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'},title:[q.contactName,q.contactPhone,q.contactEmail].filter(Boolean).join(' / ')||undefined},
+                      q.clientName,
+                      q.contactName&&E('div',{style:{fontSize:10,fontWeight:400,color:'#94a3b8',overflow:'hidden',textOverflow:'ellipsis'}},'👤 '+q.contactName)
+                    ),
+                    E('td',{style:{color:'#64748b',maxWidth:220,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontSize:11}},q.description),
+                    E('td',null,E('span',{className:'badge b-gray'},q.manager)),
+                    E('td',{className:'mono',style:{textAlign:'right',whiteSpace:'nowrap',color:q.currency==='USD'?'#059669':'inherit'}},
+                      amt?fmtCur(amt,q.currency):'—',
+                      revN>1&&E('span',{title:'금액이 '+(revN-1)+'번 변경됨',style:{fontFamily:'inherit',fontSize:10,color:'#94a3b8',marginLeft:5}},revN+'차')
+                    ),
+                    E('td',null,E('span',{className:'badge '+(QUOTE_ST_CLS[q.status]||'b-gray')},q.status)),
+                    E('td',{style:{whiteSpace:'nowrap'}},elapsedCell(q)),
+                    E('td',{className:'mono',style:{fontSize:11,whiteSpace:'nowrap'},onClick:e=>e.stopPropagation()},
+                      q.status!=='수주'?E('span',{style:{color:'#cbd5e1'}},'—')
+                      :lo?E('span',{role:'link',onClick:()=>goOrder&&goOrder(lo.id),style:{color:'#1e40af',fontWeight:600,textDecoration:'underline',cursor:'pointer'},title:'수주현황에서 보기'},lo.orderNo||'(번호없음)')
+                      :E('span',{style:{color:'#dc2626',fontFamily:'inherit'},title:'연결된 수주가 수주현황에서 삭제되었습니다. 수정 창에서 연결을 해제할 수 있습니다.'},'수주 삭제됨')
+                    ),
+                    E('td',{onClick:e=>e.stopPropagation(),style:{padding:'4px 6px'}},
+                      E('div',{style:{display:'flex',gap:4,justifyContent:'flex-end'}},
+                        q.status!=='수주'&&E('button',{className:'btn sm',style:{color:'#166534',borderColor:'#bbf7d0',background:'#f0fdf4'},onClick:()=>setConv({q,step:'choose'})},'수주 전환'),
+                        E('button',{className:'btn sm',onClick:()=>setModal(q)},'수정'),
+                        E('button',{className:'btn sm dng',onClick:()=>setDelTarget(q)},'삭제')
+                      )
+                    )
+                  ),
+                  exp[q.id]&&E('tr',null,E('td',{colSpan:12,style:{padding:0}},E(QuoteDetail,{quote:q,order:lo})))
+                );
+              })
+            )
+          )
+        )
+      )
+    )
+  );
+}
+
+// ── QuoteDashCard (대시보드: 견적 현황 요약 + 후속 관리 목록) ──
+function QuoteDashCard({quotes,goQuote}){
+  const E=React.createElement;
+  if(!quotes||!quotes.length)return null;
+  const cy=today.slice(0,4);
+  const sumK=a=>a.filter(q=>q.currency!=='USD').reduce((s,q)=>s+qAmount(q),0);
+  const sumU=a=>a.filter(q=>q.currency==='USD').reduce((s,q)=>s+qAmount(q),0);
+  const money=a=>abbr(sumK(a))+'원'+(sumU(a)>0?' · $'+Number(sumU(a)).toLocaleString('en-US'):'');
+  const open=quotes.filter(q=>q.status==='제출'),hold=quotes.filter(q=>q.status==='보류');
+  // 수주율: 올해 제출한 견적 중 결과가 난 것(수주+실주) 기준
+  const yq=quotes.filter(q=>qYear(q)===cy);
+  const won=yq.filter(q=>q.status==='수주'),lost=yq.filter(q=>q.status==='실주');
+  const dec=won.length+lost.length;
+  const rate=dec?Math.round(won.length/dec*100):null;
+  const wonK=sumK(won),decK=wonK+sumK(lost);
+  const rateAmt=decK?Math.round(wonK/decK*100):null;
+  const follow=quotes.map(q=>({q,fw:qFollow(q)})).filter(x=>x.fw).sort((a,b)=>qLastDate(a.q).localeCompare(qLastDate(b.q)));
+  const stat=(lbl,val,sub,color,last)=>E('div',{style:{flex:1,minWidth:150,padding:'12px 16px',borderRight:last?'none':'1px solid #f1f5f9'}},
+    E('div',{style:{fontSize:11,color:'#64748b',marginBottom:4}},lbl),
+    E('div',{style:{fontSize:18,fontWeight:700,color}},val),
+    E('div',{style:{fontSize:11,color:'#94a3b8'}},sub));
+  return E('div',{className:'card'},
+    E('div',{className:'card-hdr'},
+      E('span',null,'📨 견적 현황',follow.length>0&&E('span',{style:{fontSize:11,color:'#94a3b8',fontWeight:400,marginLeft:6}},'(후속 관리 필요 '+follow.length+'건)'))
+    ),
+    E('div',{style:{display:'flex',flexWrap:'wrap',borderBottom:follow.length?'1px solid #e2e8f0':'none'}},
+      stat('진행 중 견적',open.length+'건',money(open),'#1e40af'),
+      stat('보류',hold.length+'건',hold.length?money(hold):'—','#64748b'),
+      stat(cy+'년 수주율 (건수)',rate===null?'—':rate+'%','수주 '+won.length+'건 / 실주 '+lost.length+'건','#059669'),
+      stat(cy+'년 수주율 (금액)',rateAmt===null?'—':rateAmt+'%','원화 견적 기준','#059669',true)
+    ),
+    follow.length>0&&E('div',{style:{overflowX:'auto'}},
+      E('table',null,
+        E('thead',null,E('tr',null,...['견적번호','거래처','견적명','담당','견적금액','마지막 제출','후속 관리'].map(h=>E('th',{key:h,style:h==='견적금액'?{textAlign:'right'}:['담당','후속 관리'].includes(h)?{textAlign:'center'}:{}},h)))),
+        E('tbody',null,...follow.map(({q,fw})=>E('tr',{key:q.id,style:{cursor:'pointer'},title:'견적현황에서 보기',onClick:()=>goQuote&&goQuote(q.id)},
+          E('td',{className:'mono',style:{fontSize:11,fontWeight:600,color:'#1e40af'}},q.quoteNo),
+          E('td',{style:{fontWeight:500}},q.clientName),
+          E('td',{style:{color:'#64748b',maxWidth:260,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},q.description),
+          E('td',{style:{textAlign:'center'}},E('span',{className:'badge b-gray'},q.manager)),
+          E('td',{className:'mono',style:{textAlign:'right',color:q.currency==='USD'?'#059669':'inherit'}},fmtCur(qAmount(q),q.currency)),
+          E('td',{style:{fontSize:11,color:'#64748b'}},qLastDate(q)||'—'),
+          E('td',{style:{textAlign:'center'}},E('span',{className:'badge '+fw.cls},fw.label))
+        )))
+      )
+    )
+  );
+}
 
 // ── ClientModal ──────────────────────────────────────────
 function ClientModal({client,onSave,onClose}){
@@ -1654,6 +2267,8 @@ function App(){
   const[cfPassword,setCfPassword]=useState("1234");
   const[vendors,setVendors]=useState([]);
   const[contracts,setContracts]=useState([]);
+  const[quotes,setQuotes]=useState([]);
+  const[focus,setFocus]=useState(null);   // 다른 탭에서 특정 건으로 이동: {orderId} | {quoteId}
 
   useEffect(()=>{
     if(!FB_OK){
@@ -1675,6 +2290,8 @@ function App(){
     });
     const u5=dbListen("vendors",v=>setVendors(v||[]));
     const u6=dbListen("contracts",cs=>setContracts(cs||[]));
+    const u7=dbListen("quotes",qs=>setQuotes(qs||[]));
+    dbGet("quotes").then(qs=>setQuotes(qs||[]));
     Promise.all([dbGet("orders"),dbGet("clients"),dbGet("cashflow"),dbGet("settings"),dbGet("vendors"),dbGet("contracts")]).then(([o,cl,cf,st,vn,ct])=>{
       if(!o)dbSet("orders",INIT).then(()=>setOrders(INIT)); else setOrders(o);
       if(!cl)dbSet("clients",INIT_CLIENTS).then(()=>setClients(INIT_CLIENTS)); else setClients(cl);
@@ -1687,7 +2304,7 @@ function App(){
       setManagers(mgrs);
       if(!st)dbSet("settings",{cfPassword:pw,managers:mgrs});
     });
-    return()=>{if(u1)u1();if(u2)u2();if(u3)u3();if(u4)u4();if(u5)u5();if(u6)u6();};
+    return()=>{if(u1)u1();if(u2)u2();if(u3)u3();if(u4)u4();if(u5)u5();if(u6)u6();if(u7)u7();};
   },[]);
 
   const saveO=o=>{setOrders(o);dbSet("orders",o);};
@@ -1697,9 +2314,13 @@ function App(){
   const saveMgrs=mgrs=>{setManagers(mgrs);dbSet("settings",{cfPassword,managers:mgrs});setShowMgrModal(false);};
   const saveVendors=v=>{setVendors(v);dbSet("vendors",v);};
   const saveContracts=cs=>{setContracts(cs);dbSet("contracts",cs);};
+  const saveQuotes=qs=>{setQuotes(qs);dbSet("quotes",qs);};
+  const goOrder=id=>{setFocus({orderId:id});setTab("orders");};
+  const goQuote=id=>{setFocus({quoteId:id});setTab("quotes");};
 
   const handleTab=id=>{
     if(id==="cashflow"&&!cfUnlocked){setShowPwModal(true);return;}
+    setFocus(null);
     setTab(id);
   };
 
@@ -1711,6 +2332,7 @@ function App(){
   const tabs=[
     {id:"dashboard",label:"대시보드"},
     {id:"clients",label:"거래처 관리"},
+    {id:"quotes",label:"견적현황"},
     {id:"orders",label:"수주현황"},
     {id:"contracts",label:"계약서"},
     {id:"forecast",label:"자금예측"},
@@ -1729,9 +2351,10 @@ function App(){
       )
     ),
     E("div",{className:"main"},
-      tab==="dashboard"&&E(Dashboard,{orders,saveOrders:saveO}),
+      tab==="dashboard"&&E(Dashboard,{orders,saveOrders:saveO,quotes,goQuote}),
       tab==="clients"&&E(ClientList,{clients,saveClients:saveCl,orders,saveOrders:saveO}),
-      tab==="orders"&&E(OrderList,{orders,saveOrders:saveO,managers:mgrs,clients}),
+      tab==="quotes"&&E(QuoteList,{quotes,saveQuotes,orders,saveOrders:saveO,clients,saveClients:saveCl,managers:mgrs,goOrder,focusQuoteId:focus&&focus.quoteId}),
+      tab==="orders"&&E(OrderList,{orders,saveOrders:saveO,managers:mgrs,clients,focusOrderId:focus&&focus.orderId}),
       tab==="contracts"&&E(ContractList,{contracts,orders,vendors,clients,saveContracts,saveVendors,saveClients:saveCl}),
       tab==="forecast"&&E(CashForecast,{orders}),
       tab==="cashflow"&&E(CashFlow,{orders,cfData,saveCf,cfPassword,savePw,onLock:()=>{setCfUnlocked(false);setTab("dashboard");}})
