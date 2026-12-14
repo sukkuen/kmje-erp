@@ -95,6 +95,36 @@ tbody tr:last-child td{border-bottom:none;}
   @page{size:A4;margin:14mm;}
 }
 </style>
+<!-- 거래명세서 양식. 인쇄할 때 이 블록만 따로 인쇄용 문서에 복사하므로, 앱의 다른 스타일에 기대지 않게 쓴다. -->
+<style id="stmt-css">
+.stmt-paper{background:#fff;color:#000;width:210mm;padding:9mm 10mm;font-family:'Malgun Gothic','맑은 고딕','Noto Sans KR',sans-serif;font-size:9pt;line-height:1.25;text-align:left;}
+.stmt-t{width:100%;border-collapse:collapse;table-layout:fixed;border:0.55mm solid #00f;}
+.stmt-t td{border:0.3mm solid #00f;padding:0 0.8mm;height:5.64mm;font-family:inherit;font-size:9pt;font-weight:400;line-height:1.25;letter-spacing:0;color:#000;text-align:center;vertical-align:middle;background:transparent;overflow:hidden;white-space:nowrap;}
+.stmt-t tbody tr:hover td{background:transparent;}
+.stmt-t tbody tr:last-child td{border-bottom:0.3mm solid #00f;}
+.stmt-t.red,.stmt-t.red td,.stmt-t.red tbody tr:last-child td{border-color:#f00;}
+.stmt-t tr.h2 td{height:11.28mm;}
+.stmt-t tr.ft td{height:10.5mm;}
+.stmt-t tr.it td{height:11.28mm;font-size:10pt;}
+.stmt-t tr.sep td{border-top-width:0.55mm;}
+.stmt-t td.wrap{white-space:pre-line;word-break:keep-all;overflow-wrap:anywhere;}
+.stmt-clip{overflow:hidden;}
+.stmt-t td.l{text-align:left;}
+.stmt-t td.r{text-align:right;}
+.stmt-t td.tot{text-align:right;padding-right:3mm;}
+.stmt-t td.ov{overflow:visible;}
+.stmt-t td.vert{padding:0;line-height:1.5;}
+.stmt-title{font-size:20pt;letter-spacing:0.55em;}
+.stmt-sub{font-size:9pt;}
+.stmt-cut{height:0;border-top:0.3mm dashed #00f;margin:6mm 0;}
+.stmt-ceo{position:relative;height:4mm;line-height:4mm;text-align:left;padding-left:0.7mm;}
+.stmt-seal{position:absolute;right:0.1mm;top:-6.3mm;width:15.7mm;height:15.7mm;pointer-events:none;}
+.stmt-in{display:block;width:100%;height:4.6mm;border:0;outline:0;border-radius:0;margin:0;padding:0;background:transparent;font-family:inherit;font-size:inherit;line-height:1.25;color:#000;text-align:inherit;resize:none;overflow:hidden;}
+textarea.stmt-in{height:auto;min-height:4mm;white-space:pre-wrap;word-break:keep-all;overflow-wrap:anywhere;}
+.stmt-ceo .stmt-in{height:4mm;}
+.stmt-t tbody tr td.ed{background:#fffbeb;cursor:text;}
+.stmt-t tbody tr td.ed:focus-within{background:#dbeafe;}
+</style>
 </head>
 <body>
 <div id="root"><div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#64748b;font-size:14px;">로딩 중...</div></div>
@@ -269,6 +299,168 @@ const makeQuoteNo = (quotes, dateStr) => {
 };
 const nextClientCode = clients => { const mx=(clients||[]).reduce((m,c)=>{const n=parseInt(c.code);return isNaN(n)?m:Math.max(m,n);},-1); return String(mx+1).padStart(2,'0'); };
 const stripQuoteLink = o => { const {quoteId,quoteNo,...rest}=o; return rest; };
+// ── 거래명세서 헬퍼 ───────────────────────────────────────
+// 공급자(우리 회사) 기본 정보. 새 명세서는 마지막으로 발행한 명세서의 공급자 정보를 이어받고, 없으면 이 값을 쓴다.
+const KMJE_STMT = { bizNo:'312-86-60263', name:'㈜케이엠제이', ceo:'고명진', address:'충남 천안시 동남구 성남면 5산단 2로 120', tel:'041-621-1101', fax:'041-621-1102' };
+const STMT_ROWS = 5;                       // 기본 품목 줄 수. 엑셀 양식은 10줄이지만 줄을 두 배 높이로 5줄만 둬서 글씨를 키운다
+const STMT_MAX_ROWS = 10;                  // 줄 추가로 늘릴 수 있는 최대 줄 수. 품목 영역 높이는 그대로 두고 줄 높이를 줄인다 (10줄이면 엑셀 양식과 같다)
+const STMT_ITEMS_MM = 56.4;                // 품목 영역 높이(mm) = 5줄 × 11.28
+const STMT_ITEM_PT = 10;                   // 품목 줄 글자 크기(pt). 나머지 칸은 9pt
+const STMT_LH = 1.2;                       // 여러 줄 칸의 줄 간격
+// 엑셀 양식 A~N 열 너비 비율(%)
+const STMT_COLS = [4.04,4.80,6.80,5.05,14.70,7.55,5.05,5.30,12.57,6.05,7.18,6.05,6.05,8.81];
+const stmtBlankItem = () => ({id:uid(),m:'',d:'',name:'',spec:'',qty:'',price:'',tax:'',note:''});
+const stmtPad = (items,n) => { const a=(items||[]).map(it=>({...stmtBlankItem(),...it})); while(a.length<(n||STMT_ROWS))a.push(stmtBlankItem()); return a; };
+const stmtItemEmpty = it => !it || !(String(it.name||'').trim()||String(it.spec||'').trim()||Number(it.qty)||Number(it.price)||String(it.note||'').trim());
+// 화면·인쇄에 그릴 품목 줄 수: 기본 5줄, 줄 추가(rows)나 내용이 있는 마지막 줄까지, 최대 10줄
+const stmtRowCount = doc => { let last=0; (doc.items||[]).forEach((it,i)=>{ if(!stmtItemEmpty(it))last=i+1; }); return Math.min(STMT_MAX_ROWS,Math.max(STMT_ROWS,Number(doc.rows)||0,last)); };
+const stmtItemAmt = it => Math.round((Number(it.qty)||0)*(Number(it.price)||0));           // 금액 = 수량 × 단가
+// 세액: 직접 입력한 값이 있으면 그 값, 없으면 금액 × 세율 (원 미만 버림)
+const stmtItemTax = (it,rate) => (it.tax!==''&&it.tax!=null) ? (Number(it.tax)||0) : Math.floor(stmtItemAmt(it)*(Number(rate)||0)/100);
+const stmtSupply = s => (s.items||[]).reduce((a,it)=>a+stmtItemAmt(it),0);
+const stmtTax = s => (s.items||[]).reduce((a,it)=>a+stmtItemTax(it,s.taxRate),0);
+const stmtTotal = s => stmtSupply(s)+stmtTax(s);                                          // 합계금액(VAT포함) = 전체 줄의 금액 + 세액
+// 파일명: 거래명세서(YYMMDD) - 업체명(품목)
+const stmtFileName = s => {
+  const d=(s.date||today).replace(/-/g,'').slice(2);
+  const its=(s.items||[]).filter(it=>!stmtItemEmpty(it));
+  const item=its.length?String(its[0].name||'').trim()+(its.length>1?' 외 '+(its.length-1)+'건':''):'';
+  return ('거래명세서('+d+') - '+((s.buyer&&s.buyer.name)||s.clientName||'')+(item?'('+item+')':'')).replace(/[\\/:*?"<>|\r\n]+/g,' ').replace(/\s+/g,' ').trim();
+};
+// 글자 폭 측정 → 칸에 한 줄로 들어가게 글자 크기를 줄인다(최소 6.5pt). 그래도 넘치면 줄바꿈.
+let _stmtCtx=null;
+const stmtTextMm = (text,pt) => { if(!_stmtCtx)_stmtCtx=document.createElement('canvas').getContext('2d'); _stmtCtx.font=(pt*96/72)+"px 'Malgun Gothic','맑은 고딕','Noto Sans KR',sans-serif"; return _stmtCtx.measureText(text||'').width*25.4/96; };
+// 폭 maxMm 칸에서 줄바꿈하면 몇 줄이 되는지 (띄어쓰기에서 끊고, 칸보다 긴 낱말은 글자 단위로 끊는다)
+const stmtLineCount = (text,pt,maxMm) => {
+  let n=0;
+  for(const para of String(text||'').split('\n')){
+    let cur=''; n++;
+    for(const tok of para.split(/(\s+)/)){
+      if(!tok)continue;
+      if(stmtTextMm(cur+tok,pt)<=maxMm){cur+=tok;continue;}
+      if(/^\s+$/.test(tok))continue;
+      if(cur.trim()){n++;cur='';}
+      let w=tok;
+      while(w.length>1&&stmtTextMm(w,pt)>maxMm){ let k=w.length-1; while(k>1&&stmtTextMm(w.slice(0,k),pt)>maxMm)k--; w=w.slice(k); n++; }
+      cur=w;
+    }
+  }
+  return n;
+};
+// 칸에 맞는 글자 크기를 고른다. o: {base 기본 크기(pt), h 칸 안쪽 높이(mm), wrap 처음부터 여러 줄 허용}
+//  한 줄 칸은 한 줄로 6.5pt까지 줄여 보고, 그래도 넘치면 여러 줄로 넘긴다.
+//  여러 줄 칸은 칸 높이에 들어가는 가장 큰 글자를 고른다. 어느 쪽이든 줄 높이는 늘어나지 않는다.
+const stmtFit = (text,maxMm,o) => {
+  const base=o.base||9, hMm=o.h||10.4, W=maxMm*0.97;
+  if(!o.wrap){
+    const w=stmtTextMm(text,base);
+    if(w<=maxMm)return {pt:base,wrap:false};
+    const pt=Math.floor(base*maxMm/w*10)/10;
+    if(pt>=6.5)return {pt,wrap:false};
+  }
+  for(let pt=o.wrap?base:6.5; pt>=4.5; pt-=0.5){
+    const cap=Math.floor(hMm/(pt*0.3528*(o.lh||STMT_LH)));
+    if(cap>=1&&stmtLineCount(text,pt,W)<=cap)return {pt,wrap:true};
+  }
+  return {pt:4.5,wrap:true};
+};
+// 새 명세서 초안: 수주와 결제항목(없으면 수주 전체)에서 채운다
+const mkStmtDraft = (order,payment,clients,statements) => {
+  const byRecent=(a,b)=>(a.updatedAt||'').localeCompare(b.updatedAt||'');
+  const prev=(statements||[]).filter(s=>s.clientName===order.clientName&&s.buyer).sort(byRecent).pop();   // 같은 거래처로 마지막에 발행한 것
+  const last=(statements||[]).filter(s=>s.supplier).sort(byRecent).pop();
+  const cl=(clients||[]).find(c=>c.name===order.clientName);
+  const buyer=prev?{name:prev.buyer.name||'',address:prev.buyer.address||'',phone:prev.buyer.phone||''}:{name:order.clientName||'',address:(cl&&cl.address)||'',phone:(cl&&cl.phone)||''};
+  const amt=payment?(payment.amount||0):(order.projectAmount||0);
+  const whole=!payment||(order.payments||[]).length<=1||amt===(order.projectAmount||0);
+  // 품명 뒤에 붙는 구분: '1차기성 30%' — 비율은 수금 현황 표의 비율과 같은 값(소수 첫째 자리, .0은 뗀다)
+  const pct=(!whole&&order.projectAmount>0&&amt>0)?' '+(Math.round(amt/order.projectAmount*1000)/10)+'%':'';
+  return {id:'',orderId:order.id,orderNo:order.orderNo||'',clientName:order.clientName||'',paymentId:payment?payment.id:null,payType:payment?payment.type:null,
+    date:today,buyer,supplier:{...KMJE_STMT,...(last?last.supplier:{})},
+    items:[{...stmtBlankItem(),m:String(+today.slice(5,7)),d:String(+today.slice(8,10)),name:(order.description||'')+(whole?'':' ('+payment.type+pct+')'),spec:'식',qty:'1',price:amt||''}],
+    taxRate:order.currency==='USD'?0:10,receiver:'',unpaid:'',stamp:true};
+};
+// 직인: DB의 seal 문서에 보관 (코드·저장소에는 넣지 않는다). 한 번 읽으면 새로고침 전까지 재사용.
+let _sealCache;
+const loadSeal = () => _sealCache!==undefined ? Promise.resolve(_sealCache) : dbGet('seal').then(s=>(_sealCache=(s&&s.img)?s:null));
+const saveSeal = s => { _sealCache=s; return dbSet('seal',s); };
+// 이미지 → 480px 이하 PNG. 투명 배경이 없는 이미지(스캔본 등)는 흰 배경을 투명하게 만든다.
+function sealFromImage(img){
+  const iw=img.naturalWidth||img.width, ih=img.naturalHeight||img.height;
+  const k=Math.min(1,480/Math.max(iw,ih)), w=Math.max(1,Math.round(iw*k)), h=Math.max(1,Math.round(ih*k));
+  const c=document.createElement('canvas'); c.width=w; c.height=h;
+  const ctx=c.getContext('2d'); ctx.drawImage(img,0,0,w,h);
+  const d=ctx.getImageData(0,0,w,h), p=d.data;
+  let alpha=false; for(let i=3;i<p.length;i+=4){ if(p[i]<250){alpha=true;break;} }
+  if(!alpha){
+    for(let i=0;i<p.length;i+=4){ const m=Math.min(p[i],p[i+1],p[i+2]); if(m>=235)p[i+3]=0; else if(m>200)p[i+3]=Math.round(255*(235-m)/35); }
+    ctx.putImageData(d,0,0);
+  }
+  return {img:c.toDataURL('image/png'),w,h,updatedAt:new Date().toISOString()};
+}
+const sealFromFile = file => new Promise((res,rej)=>{
+  const r=new FileReader();
+  r.onerror=()=>rej(new Error('파일을 읽지 못했습니다'));
+  r.onload=()=>{ const im=new Image(); im.onerror=()=>rej(new Error('이미지 파일이 아닙니다')); im.onload=()=>{ try{res(sealFromImage(im));}catch(e){rej(e);} }; im.src=r.result; };
+  r.readAsDataURL(file);
+});
+// 입력창 없는 양식을 화면 밖에 그린다 (인쇄·PDF 공용). 다 쓰고 done() 호출.
+const stmtStatic = (doc,seal) => {
+  const host=document.createElement('div');
+  host.style.cssText='position:absolute;left:-10000px;top:0;width:210mm;background:#fff;';
+  document.body.appendChild(host);
+  const root=ReactDOM.createRoot(host);
+  ReactDOM.flushSync(()=>root.render(React.createElement(StatementPaper,{doc,seal,edit:false})));
+  return {host,done:()=>{root.unmount();host.remove();}};
+};
+const _escHtml = s => String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// 인쇄용 문서(명세서 한 장만 들어 있는 독립 HTML)
+const stmtPrintHTML = (doc,seal) => {
+  const {host,done}=stmtStatic(doc,seal); const body=host.innerHTML; done();
+  const css=(document.getElementById('stmt-css')||{}).textContent||'';
+  return '<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><title>'+_escHtml(stmtFileName(doc))+'</title><style>*{box-sizing:border-box;margin:0;padding:0;}html,body{background:#fff;}@page{size:A4 portrait;margin:0;}'+css+'</style></head><body>'+body+'</body></html>';
+};
+// 인쇄: 보이지 않는 프레임에 명세서만 넣어 그 프레임을 인쇄한다 (수주 목록 등 화면의 다른 내용은 인쇄되지 않음)
+const printStmt = (doc,seal) => {
+  const f=document.createElement('iframe');
+  f.setAttribute('aria-hidden','true');
+  f.style.cssText='position:fixed;left:-10000px;top:0;width:210mm;height:297mm;border:0;';
+  document.body.appendChild(f);
+  const w=f.contentWindow, d=w.document;
+  d.open(); d.write(stmtPrintHTML(doc,seal)); d.close();
+  const prevTitle=document.title; document.title=stmtFileName(doc);   // 'PDF로 저장' 때 기본 파일명
+  let cleaned=false;
+  const cleanup=()=>{ if(cleaned)return; cleaned=true; document.title=prevTitle; setTimeout(()=>f.remove(),300); };
+  w.onafterprint=cleanup; setTimeout(cleanup,120000);
+  Promise.all([...d.images].map(im=>im.decode?im.decode().catch(()=>{}):null)).then(()=>setTimeout(()=>{ try{w.focus();w.print();}catch(e){cleanup();alert('인쇄 창을 열지 못했습니다: '+e.message);} },60));
+};
+// PDF 다운로드: 양식을 고해상도 이미지로 찍어 A4 한 장짜리 PDF로 저장 (라이브러리는 처음 누를 때만 내려받음)
+let _pdfLibs=null;
+const loadPdfLibs = () => {
+  if(window.html2canvas&&window.jspdf)return Promise.resolve();
+  if(_pdfLibs)return _pdfLibs;
+  const ld=src=>new Promise((res,rej)=>{ const s=document.createElement('script'); s.src=src; s.onload=res; s.onerror=()=>rej(new Error('PDF 라이브러리 로드 실패 (인터넷 연결 확인)')); document.head.appendChild(s); });
+  _pdfLibs=Promise.all([ld('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js'),ld('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js')]).catch(e=>{_pdfLibs=null;throw e;});
+  return _pdfLibs;
+};
+const stmtPdfBlob = async (doc,seal) => {
+  await loadPdfLibs();
+  const {host,done}=stmtStatic(doc,seal);
+  try{
+    const paper=host.firstElementChild; paper.style.height='297mm';
+    if(document.fonts&&document.fonts.ready)await document.fonts.ready;
+    await Promise.all([...host.querySelectorAll('img')].map(im=>im.decode?im.decode().catch(()=>{}):null));
+    const canvas=await window.html2canvas(paper,{scale:3,backgroundColor:'#ffffff',logging:false});
+    const pdf=new window.jspdf.jsPDF({orientation:'portrait',unit:'mm',format:'a4',compress:true});
+    pdf.addImage(canvas.toDataURL('image/png'),'PNG',0,0,210,297,undefined,'FAST');
+    return pdf.output('blob');
+  } finally { done(); }
+};
+const downloadStmtPdf = async (doc,seal) => {
+  const blob=await stmtPdfBlob(doc,seal);
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=stmtFileName(doc)+'.pdf';
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+};
 // 수주의 계산서 발행 요약 배지 상태 (요청 > 부분발행 순으로 표시)
 const invSummary = o => {
   const ps = o.payments||[];
@@ -464,8 +656,11 @@ function Dashboard({orders,saveOrders,quotes,goQuote}){
 }
 
 // ── ExpandedDetail ───────────────────────────────────────
-function ExpandedDetail({order,onUpdate}){
+function ExpandedDetail({order,onUpdate,statements,onStatement}){
   const E=React.createElement;
+  // 이 수주에서 발행한 거래명세서 (거래일자 순)
+  const sts=(statements||[]).filter(s=>s.orderId===order.id).sort((a,b)=>(a.date||'').localeCompare(b.date||'')||(a.createdAt||'').localeCompare(b.createdAt||''));
+  const stOf=pid=>sts.find(s=>s.paymentId===pid);
   const GISENG=['1차기성','2차기성','3차기성','4차기성','5차기성'];
   const setP=(i,f,v)=>{const p=order.payments.map((x,j)=>j===i?{...x,[f]:v}:x);onUpdate({...order,payments:p});};
   const setSP=(sid,pi,f,v)=>{const s=order.subcontractors.map(s=>s.id!==sid?s:{...s,payments:s.payments.map((x,j)=>j===pi?{...x,[f]:v}:x)});onUpdate({...order,subcontractors:s});};
@@ -522,7 +717,7 @@ function ExpandedDetail({order,onUpdate}){
     order.payments.length>0&&E('div',{style:{marginBottom:8}},
       E('div',{className:'sec-lbl'},'수금 현황 (발주처)'),
       E('table',null,
-        E('thead',null,E('tr',null,...['구분','결제조건','금액','비율','예상수금일','세금계산서 발행일','입금일','상태',''].map(h=>E('th',{key:h,style:['금액'].includes(h)?{textAlign:'right'}:['비율'].includes(h)?{textAlign:'center',color:'#94a3b8'}:h==='결제조건'?{color:'#94a3b8',maxWidth:120}:h==='예상수금일'?{color:'#0d9488'}:{}},h)))),
+        E('thead',null,E('tr',null,...['구분','결제조건','금액','비율','예상수금일','세금계산서 발행일','입금일','상태',...(onStatement?['거래명세서']:[]),''].map(h=>E('th',{key:h,style:['금액'].includes(h)?{textAlign:'right'}:['비율'].includes(h)?{textAlign:'center',color:'#94a3b8'}:h==='결제조건'?{color:'#94a3b8',maxWidth:120}:h==='예상수금일'?{color:'#0d9488'}:h==='거래명세서'?{textAlign:'center'}:{}},h)))),
         E('tbody',null,...order.payments.map((p,i)=>{const[sl,sc]=pSt(p);return E('tr',{key:p.id},
           E('td',{style:{fontWeight:500,color:'#1e40af'}},p.type),
           E('td',{style:{fontSize:11,color:'#64748b',maxWidth:140,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},p.condition||'—'),
@@ -536,12 +731,24 @@ function ExpandedDetail({order,onUpdate}){
           E('td',null,E('input',{type:'date',value:p.invoiceDate||'',onChange:e=>setP(i,'invoiceDate',e.target.value||null),style:{...iS,width:130}})),
           E('td',null,E('input',{type:'date',value:p.receivedDate||'',onChange:e=>setP(i,'receivedDate',e.target.value||null),style:{...iS,width:130}})),
           E('td',null,(()=>{const clickable=!p.receivedDate&&!p.invoiceDate;return E('span',{className:`badge ${sc}`,style:{cursor:clickable?'pointer':'default'},title:clickable?(p.invoiceRequested?'클릭: 발행요청 취소':'클릭: 세금계산서 발행 요청'):'',onClick:clickable?()=>setP(i,'invoiceRequested',!p.invoiceRequested):null},sl);})()),
+          onStatement&&E('td',{style:{textAlign:'center',whiteSpace:'nowrap'}},(()=>{
+            const s=stOf(p.id);
+            if(!s)return E('button',{className:'btn sm',style:{padding:'2px 8px'},title:'이 항목 금액으로 거래명세서를 만듭니다',onClick:()=>onStatement({payment:p})},'발행');
+            const diff=stmtSupply(s)!==(p.amount||0);
+            return E('span',{className:'badge '+(diff?'b-amber':'b-green'),style:{cursor:'pointer'},title:diff?'명세서 금액 '+fmt(stmtSupply(s))+'원이 이 항목 금액과 다릅니다. 클릭해서 확인하세요.':'클릭: 열기 · 수정 · 인쇄',onClick:()=>onStatement({stmt:s})},(diff?'⚠ ':'')+(s.date||'').slice(5).replace('-','/')+' 발행');
+          })()),
           E('td',{style:{width:40}},E('button',{className:'btn sm dng',style:{padding:'2px 6px'},onClick:()=>delP(p.id)},'✕'))
         );}))
       ),
       bondStrip(order.bonds,setOrderBond)
     ),
     order.payments.length>0&&E('button',{className:'btn sm',style:{margin:'6px 0 12px'},onClick:addGiseng},'+ 기성 추가'),
+    onStatement&&E('div',{style:{display:'flex',flexWrap:'wrap',alignItems:'center',gap:8,fontSize:11,margin:'0 0 12px'}},
+      E('span',{style:{fontWeight:700,color:'#64748b'}},'거래명세서'),
+      ...sts.map(s=>E('span',{key:s.id,className:'badge b-blue',style:{cursor:'pointer'},title:'클릭: 열기 · 수정 · 인쇄',onClick:()=>onStatement({stmt:s})},(s.date||'날짜 없음')+' · '+(s.payType||'수주 전체')+' · '+fmt(stmtTotal(s))+'원')),
+      sts.length===0&&E('span',{style:{color:'#94a3b8'}},'발행 내역 없음'),
+      E('button',{className:'btn sm',title:'수주 전체 금액으로 거래명세서를 만듭니다 (내용은 자유롭게 수정)',onClick:()=>onStatement({})},'+ 새 거래명세서')
+    ),
     ...order.subcontractors.map(sub=>E('div',{key:sub.id,className:'sub-block',style:{marginBottom:10}},
       E('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}},
         E('div',null,
@@ -784,6 +991,221 @@ function DeleteModal({message,onConfirm,onClose}){
   );
 }
 
+// ── StatementPaper (거래명세서 양식 한 장) ─────────────────
+// 엑셀 양식과 같은 구조: 위 공급받는자용(파랑) / 절취선 / 아래 공급자용(빨강).
+// edit=true 이면 위쪽 양식의 칸이 입력창이 되고, 아래쪽은 위 내용을 그대로 따라간다. edit=false 는 인쇄·PDF용.
+function StatementPaper({doc,seal,edit,set}){
+  const E=React.createElement;
+  const rowN=stmtRowCount(doc);
+  const items=stmtPad(doc.items,rowN).slice(0,rowN);
+  // 품목 줄: 영역 높이는 고정, 줄이 늘면 줄 높이를 줄인다. 7줄까지는 10pt, 그보다 많으면 9pt.
+  const rowH=STMT_ITEMS_MM/rowN, itemPt=rowN<=7?STMT_ITEM_PT:9;
+  const itemBox={base:itemPt,h:Math.round((rowH-0.55)*100)/100,lh:rowH>=9?STMT_LH:1.1,td:rowN>STMT_ROWS?{height:rowH.toFixed(3)+'mm',fontSize:itemPt+'pt'}:undefined};
+  const buyer=doc.buyer||{}, sup=doc.supplier||{};
+  const total=stmtTotal(doc);
+  const hasItems=items.some(it=>!stmtItemEmpty(it));
+  const showSeal=!!(seal&&seal.img&&doc.stamp!==false);
+  const upd=patch=>set(d=>({...d,...patch}));
+  const setBuyer=(k,v)=>set(d=>({...d,buyer:{...d.buyer,[k]:v}}));
+  const setSup=(k,v)=>set(d=>({...d,supplier:{...d.supplier,[k]:v}}));
+  // 거래일자를 바꾸면, 그 날짜를 따라가던 줄의 월·일도 함께 바꾼다
+  const setDate=v=>set(d=>{
+    const om=d.date?String(+d.date.slice(5,7)):'', od=d.date?String(+d.date.slice(8,10)):'';
+    const nm=v?String(+v.slice(5,7)):'', nd=v?String(+v.slice(8,10)):'';
+    return {...d,date:v,items:stmtPad(d.items).map(it=>(!stmtItemEmpty(it)&&String(it.m)===om&&String(it.d)===od)?{...it,m:nm,d:nd}:it)};
+  });
+  // 빈 줄에 처음 입력하면 월·일을 거래일자로 채우고, 줄을 비우면 월·일도 지운다
+  const setItem=(i,patch)=>set(d=>({...d,items:stmtPad(d.items,stmtRowCount(d)).map((it,j)=>{
+    if(j!==i)return it;
+    const nx={...it,...patch};
+    if(stmtItemEmpty(it)&&!stmtItemEmpty(nx)&&!nx.m&&!nx.d&&d.date){nx.m=String(+d.date.slice(5,7));nx.d=String(+d.date.slice(8,10));}
+    if(!stmtItemEmpty(it)&&stmtItemEmpty(nx)){nx.m='';nx.d='';nx.tax='';}   // 줄을 비우면 월·일·직접 넣은 세액도 지운다
+    return nx;
+  })}));
+  const qtyText=q=>{ if(q===''||q==null)return ''; const n=Number(q); return isNaN(n)?String(q):n.toLocaleString('ko-KR',{maximumFractionDigits:3}); };
+  const vert=(t,rs)=>E('td',{rowSpan:rs,className:'vert'},...t.split('').reduce((a,ch,i)=>a.concat(i?[E('br',{key:'b'+i}),ch]:[ch]),[]));
+  const grow=el=>{if(el){el.style.height='auto';el.style.height=el.scrollHeight+'px';}};   // 입력 칸 높이를 내용에 맞춘다 (칸 안에서 세로 가운데 정렬)
+  const L=(t,o)=>E('td',o||null,t);
+  const L2=(a,b,o)=>E('td',o||null,a,E('br'),b);
+  const copy=top=>{
+    const ed=!!(top&&edit);
+    // 값 칸. o: {v,on,cls,colSpan,num,multi(여러 줄, 엔터 가능),area(여러 줄, 엔터 불가),fit(칸 폭 mm),base(기본 글자 pt),h(칸 안쪽 높이 mm),lh(줄 간격),td(칸 스타일),ph}
+    const C=o=>{
+      const text=o.num?((o.v===''||o.v==null)?'':fmt(o.v)):String(o.v==null?'':o.v);
+      const base=o.base||9, soft=!!(o.multi||o.area), lh=o.lh||STMT_LH;
+      const f=o.fit?stmtFit(text,o.fit,{base,h:o.h,lh,wrap:soft}):null;
+      const fs=f&&f.pt!==base?{fontSize:f.pt+'pt'}:null;
+      const can=ed&&!!o.on;
+      const wraps=!!(soft||(f&&f.wrap));
+      const cls=[o.cls||'',can?'ed':'',(wraps&&(soft||!can))?'wrap':''].filter(Boolean).join(' ');
+      const clip=(o.h||10.4)+'mm';                                         // 칸 안쪽 높이. 넘치면 잘라서 줄 높이(=한 장 배치)를 지킨다
+      let child=wraps?E('div',{className:'stmt-clip',style:{maxHeight:clip}},text):text, style={...(o.td||{}),...(fs||{}),...(wraps?{lineHeight:lh}:{})};
+      if(can){
+        style={...(o.td||{}),...(fs||{})};
+        child=soft
+          ?E('textarea',{className:'stmt-in',rows:1,ref:grow,value:text,placeholder:o.ph||'',style:{maxHeight:clip,lineHeight:lh},
+              onKeyDown:o.area?e=>{if(e.key==='Enter')e.preventDefault();}:undefined,
+              onChange:e=>o.on(o.area?e.target.value.replace(/[\r\n]+/g,' '):e.target.value)})
+          :E('input',{className:'stmt-in',value:text,placeholder:o.ph||'',inputMode:o.num?'numeric':undefined,onChange:e=>o.on(o.num?e.target.value.replace(/[^0-9]/g,''):e.target.value)});
+      }
+      return E('td',{className:cls||undefined,colSpan:o.colSpan,style},child);
+    };
+    return E('table',{className:'stmt-t'+(top?'':' red')},
+      E('colgroup',null,...STMT_COLS.map((w,i)=>E('col',{key:i,style:{width:w+'%'}}))),
+      E('tbody',null,
+        E('tr',null,
+          L('거래일자',{colSpan:4}),
+          E('td',{colSpan:10,rowSpan:2},E('span',{className:'stmt-title'},'거래명세표'),E('span',{className:'stmt-sub'},top?'(공급받는자용)':'(공급자용)'))),
+        E('tr',null,
+          ed?E('td',{colSpan:4,className:'ed'},E('input',{className:'stmt-in',type:'date',value:doc.date||'',onChange:e=>setDate(e.target.value)}))
+            :E('td',{colSpan:4},doc.date||'')),
+        E('tr',{className:'h2 sep'},
+          vert('공급받는자',4),
+          L2('상   호','(법인명)',{colSpan:2}),
+          C({v:buyer.name,on:v=>setBuyer('name',v),colSpan:4,multi:true,fit:58}),
+          vert('공급자',4),
+          L2('사업자','등록번호'),
+          C({v:sup.bizNo,on:v=>setSup('bizNo',v),colSpan:5})),
+        E('tr',{className:'h2'},
+          L2('사업장','주  소',{colSpan:2}),
+          C({v:buyer.address,on:v=>setBuyer('address',v),colSpan:4,multi:true,fit:58,ph:ed?'주소':''}),
+          L2('상호','(법인명)'),
+          C({v:sup.name,on:v=>setSup('name',v),colSpan:2,fit:23}),
+          L('대표'),
+          E('td',{colSpan:2,className:'ov'+(ed?' ed':'')},E('div',{className:'stmt-ceo'},
+            ed?E('input',{className:'stmt-in',value:sup.ceo||'',onChange:e=>setSup('ceo',e.target.value)}):(sup.ceo||''),
+            showSeal&&E('img',{className:'stmt-seal',src:seal.img,alt:''})))),
+        E('tr',{className:'h2'},
+          L('전화번호',{colSpan:2}),
+          C({v:buyer.phone,on:v=>setBuyer('phone',v),colSpan:4,fit:58,ph:ed?'전화번호':''}),
+          L2('사업장','주소'),
+          C({v:sup.address,on:v=>setSup('address',v),colSpan:5,fit:62})),
+        E('tr',{className:'h2'},
+          L2('합계금액','(VAT포함)',{colSpan:2}),
+          E('td',{colSpan:4,className:'tot'},hasItems?fmt(total):''),
+          L('전화'),
+          C({v:sup.tel,on:v=>setSup('tel',v),colSpan:2,fit:23}),
+          L('팩스'),
+          C({v:sup.fax,on:v=>setSup('fax',v),colSpan:2,fit:26})),
+        E('tr',{className:'sep'},
+          L('월'),L('일'),L('품명',{colSpan:3}),L('규격'),L('수량',{colSpan:2}),L('단가'),L('금액',{colSpan:2}),L('세액',{colSpan:2}),L('비고')),
+        ...items.map((it,i)=>{
+          const empty=stmtItemEmpty(it);
+          const priced=!empty&&it.price!==''&&it.price!=null;            // 단가가 없는 줄(설명만 적은 줄)은 금액·세액을 비워 둔다
+          const taxSet=it.tax!==''&&it.tax!=null;
+          return E('tr',{key:i,className:'it'+(i===0?' sep':'')},
+            C({v:it.m,on:v=>setItem(i,{m:v.replace(/\D/g,'').slice(0,2)}),...itemBox}),
+            C({v:it.d,on:v=>setItem(i,{d:v.replace(/\D/g,'').slice(0,2)}),...itemBox}),
+            C({v:it.name,on:v=>setItem(i,{name:v}),colSpan:3,cls:'l',fit:47.5,area:true,...itemBox}),
+            C({v:it.spec,on:v=>setItem(i,{spec:v}),fit:12.5,...itemBox}),
+            C({v:ed?it.qty:qtyText(it.qty),on:v=>setItem(i,{qty:v.replace(/[^0-9.]/g,'')}),colSpan:2,fit:17,...itemBox}),
+            C({v:it.price,num:true,on:v=>setItem(i,{price:v===''?'':Number(v)}),cls:'r',fit:22,...itemBox}),
+            C({v:priced?stmtItemAmt(it):'',num:true,colSpan:2,cls:'r',fit:23,...itemBox}),
+            C({v:(priced||taxSet)?stmtItemTax(it,doc.taxRate):'',num:true,on:v=>setItem(i,{tax:v===''?'':Number(v)}),colSpan:2,cls:'r',fit:21,...itemBox}),
+            C({v:it.note,on:v=>setItem(i,{note:v}),fit:15,area:true,...itemBox}));
+        }),
+        E('tr',{className:'ft sep'},
+          L('인 수 자',{colSpan:3}),
+          C({v:doc.receiver,on:v=>upd({receiver:v}),colSpan:2,fit:35,h:9.6}),
+          L('납 품 자',{colSpan:2}),
+          E('td',{colSpan:3},(sup.name||'')+'    (인)'),
+          L('미 수 금',{colSpan:2}),
+          C({v:doc.unpaid,on:v=>upd({unpaid:v}),colSpan:2,fit:26,h:9.6}))
+      )
+    );
+  };
+  return E('div',{className:'stmt-paper'},copy(true),E('div',{className:'stmt-cut'}),copy(false));
+}
+
+// ── StatementEditor (거래명세서 작성·수정·인쇄·PDF) ────────
+function StatementEditor({stmt,order,payment,onSave,onDelete,onClose}){
+  const E=React.createElement;
+  const[doc,setDoc]=useState(()=>({...stmt,items:stmtPad(stmt.items)}));
+  const[dirty,setDirty]=useState(!stmt.id);      // 저장이 필요한 상태 (새 문서 포함)
+  const[touched,setTouched]=useState(false);     // 사용자가 손댄 뒤 아직 저장하지 않음
+  const[saved,setSaved]=useState(false);
+  const[busy,setBusy]=useState(false);
+  const[seal,setSeal]=useState(_sealCache||null);
+  const fileRef=useRef(null);
+  useEffect(()=>{let on=true;loadSeal().then(s=>{if(on)setSeal(s);});return()=>{on=false;};},[]);
+  const set=fn=>{setDoc(fn);setDirty(true);setTouched(true);};
+  // 저장할 때는 빈 줄을 뺀다
+  const clean=d=>{const {rows,...rest}=d; return {...rest,items:(d.items||[]).filter(it=>!stmtItemEmpty(it))};};   // rows(추가한 빈 줄 수)는 화면에서만 쓴다
+  const rowN=stmtRowCount(doc);
+  const addRow=()=>setDoc(d=>({...d,rows:Math.min(STMT_MAX_ROWS,stmtRowCount(d)+1)}));        // 빈 줄을 늘리는 것만으로는 '저장 전'으로 치지 않는다
+  const delRow=()=>{
+    if(rowN<=STMT_ROWS)return;
+    const its=stmtPad(doc.items,rowN), filled=!stmtItemEmpty(its[rowN-1]);
+    if(filled&&!window.confirm(rowN+'번째 줄에 적힌 내용도 함께 지워집니다. 줄을 삭제할까요?'))return;
+    const next={...doc,rows:rowN-1,items:its.slice(0,rowN-1)};
+    if(filled)set(()=>next); else setDoc(next);
+  };
+  const doSave=()=>{
+    const rec=clean(doc), now=new Date().toISOString();
+    if(!rec.id){rec.id=uid();rec.createdAt=now;}
+    rec.updatedAt=now;
+    setDoc({...rec,items:stmtPad(rec.items)});
+    onSave(rec);setDirty(false);setTouched(false);setSaved(true);setTimeout(()=>setSaved(false),2000);
+    return rec;
+  };
+  // 인쇄·PDF 는 저장된 내용으로 낸다 (바뀐 게 있으면 먼저 저장)
+  const current=()=>(dirty||!doc.id)?doSave():clean(doc);
+  const doPrint=()=>{const rec=current();printStmt(rec,seal);};
+  const doPdf=async()=>{const rec=current();setBusy(true);try{await downloadStmtPdf(rec,seal);}catch(e){alert('PDF를 만들지 못했습니다: '+e.message);}finally{setBusy(false);}};
+  const close=()=>{if(touched&&!window.confirm('저장하지 않은 내용이 있습니다. 그냥 닫을까요?'))return;onClose();};
+  const del=()=>{if(window.confirm('이 거래명세서를 삭제할까요? 되돌릴 수 없습니다.'))onDelete(doc.id);};
+  const pickSeal=async e=>{
+    const file=e.target.files&&e.target.files[0]; e.target.value='';
+    if(!file)return;
+    try{const s=await sealFromFile(file);await saveSeal(s);setSeal(s);}catch(err){alert('직인을 등록하지 못했습니다: '+err.message);}
+  };
+  const sealMenu=e=>{
+    const v=e.target.value; e.target.value='';
+    if(v==='change')fileRef.current&&fileRef.current.click();
+    if(v==='remove'&&window.confirm('등록된 직인 이미지를 삭제할까요? 모든 거래명세서에서 직인이 빠집니다.')){saveSeal(null);setSeal(null);}
+  };
+  const supply=stmtSupply(doc);
+  const mismatch=payment&&supply!==(payment.amount||0);
+  return E('div',{className:'modal-bg',style:{padding:'16px'}},
+    E('div',{className:'modal',style:{width:'calc(210mm + 54px)',maxWidth:'100%',padding:0}},
+      E('div',{style:{padding:'12px 16px',borderBottom:'1px solid #e2e8f0',position:'sticky',top:0,background:'#fff',zIndex:2,borderRadius:'12px 12px 0 0'}},
+        E('div',{style:{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}},
+          E('div',{style:{fontSize:14,fontWeight:700}},'거래명세서 '+(doc.id?'수정':'작성')),
+          E('span',{className:'badge b-blue'},(order.orderNo||'')+' · '+(doc.payType||'수주 전체')),
+          E('select',{className:'inp',style:{width:124,padding:'4px 6px'},value:String(Number(doc.taxRate)||0),onChange:e=>set(d=>({...d,taxRate:Number(e.target.value)})),title:'세액 계산 방식. 줄마다 세액을 직접 고칠 수도 있습니다.'},
+            E('option',{value:'10'},'부가세 10%'),E('option',{value:'0'},'부가세 없음')),
+          E('label',{style:{display:'inline-flex',alignItems:'center',gap:4,fontSize:12,cursor:'pointer',color:seal?'#1e293b':'#94a3b8'},title:seal?'이 명세서에 직인을 찍습니다':'등록된 직인이 없습니다'},
+            E('input',{type:'checkbox',checked:doc.stamp!==false,disabled:!seal,onChange:e=>set(d=>({...d,stamp:e.target.checked}))}),'직인'),
+          seal
+            ?E('select',{className:'inp',style:{width:92,padding:'4px 6px'},value:'',onChange:sealMenu},
+                E('option',{value:''},'직인 관리'),E('option',{value:'change'},'이미지 바꾸기'),E('option',{value:'remove'},'삭제'))
+            :E('button',{className:'btn sm',onClick:()=>fileRef.current&&fileRef.current.click()},'직인 등록'),
+          E('input',{ref:fileRef,type:'file',accept:'image/*',style:{display:'none'},onChange:pickSeal}),
+          E('span',{style:{display:'inline-flex',alignItems:'center',gap:4,fontSize:12,color:'#475569'}},
+            '품목 '+rowN+'줄',
+            E('button',{className:'btn sm',onClick:addRow,disabled:rowN>=STMT_MAX_ROWS,title:rowN>=STMT_MAX_ROWS?'최대 '+STMT_MAX_ROWS+'줄입니다':'품목 줄을 하나 늘립니다 (최대 '+STMT_MAX_ROWS+'줄). 줄이 늘면 줄 높이가 낮아집니다.'},'+ 줄 추가'),
+            rowN>STMT_ROWS&&E('button',{className:'btn sm',onClick:delRow,title:'마지막 줄을 지웁니다'},'− 줄 삭제')),
+          E('div',{style:{marginLeft:'auto',display:'flex',gap:6,alignItems:'center'}},
+            saved&&E('span',{style:{color:'#16a34a',fontSize:12,fontWeight:700}},'✓ 저장됨'),
+            !saved&&dirty&&E('span',{style:{color:'#d97706',fontSize:11}},'저장 전'),
+            E('button',{className:'btn sm',onClick:doPrint},'🖨 인쇄'),
+            E('button',{className:'btn sm',onClick:doPdf,disabled:busy},busy?'PDF 만드는 중…':'⬇ PDF 다운로드'),
+            E('button',{className:'btn pri sm',onClick:doSave},'저장'),
+            doc.id&&E('button',{className:'btn sm dng',onClick:del},'삭제'),
+            E('button',{className:'btn sm',onClick:close},'닫기'))
+        ),
+        E('div',{style:{fontSize:11,color:'#64748b',marginTop:6}},
+          '노란 칸은 직접 고칠 수 있습니다. 금액·세액·합계는 자동 계산되고, 아래 빨간 양식은 위 내용을 그대로 따라갑니다. 품목이 5줄을 넘으면 「+ 줄 추가」(최대 10줄, 빈 줄은 저장할 때 빠집니다). 인쇄·PDF는 저장 후 나갑니다.'),
+        mismatch&&E('div',{style:{fontSize:11,color:'#b45309',marginTop:4}},
+          '⚠ 금액 합계 '+fmt(supply)+'원이 '+payment.type+' 금액 '+fmt(payment.amount||0)+'원과 다릅니다.')
+      ),
+      E('div',{style:{maxHeight:'80vh',overflow:'auto',background:'#e5e7eb',padding:16,borderRadius:'0 0 12px 12px'}},
+        E('div',{style:{width:'210mm',margin:'0 auto',boxShadow:'0 1px 6px rgba(0,0,0,.25)'}},
+          E(StatementPaper,{doc,seal,edit:true,set})))
+    )
+  );
+}
+
 // ── YearSelect ────────────────────────────────────────────
 // 수주현황·견적현황 공용. yearOf/amountOf 를 넘기면 다른 목록에도 쓸 수 있다.
 function YearSelect({orders,onSelect,title,yearOf,amountOf}){
@@ -815,7 +1237,7 @@ function YearSelect({orders,onSelect,title,yearOf,amountOf}){
 }
 
 // ── OrderList ────────────────────────────────────────────
-function OrderList({orders,saveOrders,managers,clients,focusOrderId}){
+function OrderList({orders,saveOrders,managers,clients,focusOrderId,statements,saveStatements,saveClients}){
   const E=React.createElement;
   // 견적현황에서 수주번호를 눌러 넘어온 경우: 해당 연도를 열고 그 수주를 펼쳐 보여준다
   const fo=focusOrderId?orders.find(o=>o.id===focusOrderId):null;
@@ -827,6 +1249,7 @@ function OrderList({orders,saveOrders,managers,clients,focusOrderId}){
   const[srch,setSrch]=useState('');
   const[modal,setModal]=useState(null);
   const[delTarget,setDelTarget]=useState(null);
+  const[stmtEd,setStmtEd]=useState(null);   // 열려 있는 거래명세서: {orderId, doc}
   const[sortKey,setSortKey]=useState('no');
   const[sortDir,setSortDir]=useState('asc');
   const toggle=id=>setExp(e=>({...e,[id]:!e[id]}));
@@ -857,10 +1280,28 @@ function OrderList({orders,saveOrders,managers,clients,focusOrderId}){
     return sortDir==='asc'?va-vb:vb-va;
   });
 
+  const stList=statements||[];
   const confirmDel=()=>{
     saveOrders(orders.filter(o=>o.id!==delTarget.id));
+    // 수주를 지우면 그 수주에서 발행한 거래명세서도 함께 지운다 (따로 볼 화면이 없으므로)
+    if(saveStatements&&stList.some(s=>s.orderId===delTarget.id))saveStatements(stList.filter(s=>s.orderId!==delTarget.id));
     setDelTarget(null);
   };
+  // 거래명세서 열기: {stmt} 기존 문서 / {payment} 그 결제항목으로 새로 / {} 수주 전체로 새로
+  const openStmt=(o,arg)=>setStmtEd({orderId:o.id,doc:arg.stmt||mkStmtDraft(o,arg.payment||null,clients,stList)});
+  const saveStmt=rec=>{
+    saveStatements(stList.some(s=>s.id===rec.id)?stList.map(s=>s.id===rec.id?rec:s):[...stList,rec]);
+    // 명세서에 적은 주소·전화를 거래처 관리에 채워 둔다 (비어 있을 때만, 이름이 정확히 같은 거래처)
+    const cl=(clients||[]).find(c=>c.name===rec.clientName), b=rec.buyer||{};
+    if(cl&&saveClients){
+      const patch={};
+      if(!cl.address&&b.address)patch.address=b.address;
+      if(!cl.phone&&b.phone)patch.phone=b.phone;
+      if(Object.keys(patch).length)saveClients(clients.map(c=>c.id===cl.id?{...c,...patch}:c));
+    }
+  };
+  const delStmt=id=>{saveStatements(stList.filter(s=>s.id!==id));setStmtEd(null);};
+  const stmtOrder=stmtEd?orders.find(o=>o.id===stmtEd.orderId):null;
   const upd=u=>saveOrders(orders.map(o=>o.id===u.id?u:o));
   const save=o=>{
     if(o.id&&orders.find(x=>x.id===o.id))saveOrders(orders.map(x=>x.id===o.id?o:x));
@@ -894,8 +1335,12 @@ function OrderList({orders,saveOrders,managers,clients,focusOrderId}){
   const yearTotal=yearOrders.reduce((s,o)=>s+(o.projectAmount||0),0);
   return E(Fragment,null,
     modal&&E(OrderModal,{order:modal==='new'?null:modal,onSave:save,onClose:()=>setModal(null),managers,clients,orders,year}),
+    stmtEd&&stmtOrder&&E(StatementEditor,{key:stmtEd.doc.id||'new',stmt:stmtEd.doc,order:stmtOrder,
+      payment:stmtEd.doc.paymentId?(stmtOrder.payments||[]).find(p=>p.id===stmtEd.doc.paymentId)||null:null,
+      onSave:saveStmt,onDelete:delStmt,onClose:()=>setStmtEd(null)}),
     delTarget&&E(DeleteModal,{
-      message:E('span',null,'거래처 ',E('strong',null,delTarget.clientName),' / ',E('span',{style:{color:'#1e40af'}},delTarget.description||delTarget.orderNo),' 수주 건이 영구 삭제됩니다.'),
+      message:E('span',null,'거래처 ',E('strong',null,delTarget.clientName),' / ',E('span',{style:{color:'#1e40af'}},delTarget.description||delTarget.orderNo),' 수주 건이 영구 삭제됩니다.',
+        stList.some(s=>s.orderId===delTarget.id)&&' 이 수주에서 발행한 거래명세서 '+stList.filter(s=>s.orderId===delTarget.id).length+'건도 함께 삭제됩니다.'),
       onConfirm:confirmDel,onClose:()=>setDelTarget(null)
     }),
     E('div',null,
@@ -971,7 +1416,7 @@ function OrderList({orders,saveOrders,managers,clients,focusOrderId}){
                 ),
                 exp[o.id]&&E('tr',{key:o.id+'_e'},
                   E('td',{colSpan:12,style:{padding:0}},
-                    E(ExpandedDetail,{order:o,onUpdate:upd})
+                    E(ExpandedDetail,{order:o,onUpdate:upd,statements:stList,onStatement:saveStatements?arg=>openStmt(o,arg):null})
                   )
                 )
               );
@@ -2319,6 +2764,7 @@ function App(){
   const[vendors,setVendors]=useState([]);
   const[contracts,setContracts]=useState([]);
   const[quotes,setQuotes]=useState([]);
+  const[statements,setStatements]=useState([]);
   const[focus,setFocus]=useState(null);   // 다른 탭에서 특정 건으로 이동: {orderId} | {quoteId}
 
   useEffect(()=>{
@@ -2343,6 +2789,8 @@ function App(){
     const u6=dbListen("contracts",cs=>setContracts(cs||[]));
     const u7=dbListen("quotes",qs=>setQuotes(qs||[]));
     dbGet("quotes").then(qs=>setQuotes(qs||[]));
+    const u8=dbListen("statements",ss=>setStatements(ss||[]));
+    dbGet("statements").then(ss=>setStatements(ss||[]));
     Promise.all([dbGet("orders"),dbGet("clients"),dbGet("cashflow"),dbGet("settings"),dbGet("vendors"),dbGet("contracts")]).then(([o,cl,cf,st,vn,ct])=>{
       if(!o)dbSet("orders",INIT).then(()=>setOrders(INIT)); else setOrders(o);
       if(!cl)dbSet("clients",INIT_CLIENTS).then(()=>setClients(INIT_CLIENTS)); else setClients(cl);
@@ -2355,7 +2803,7 @@ function App(){
       setManagers(mgrs);
       if(!st)dbSet("settings",{cfPassword:pw,managers:mgrs});
     });
-    return()=>{if(u1)u1();if(u2)u2();if(u3)u3();if(u4)u4();if(u5)u5();if(u6)u6();if(u7)u7();};
+    return()=>{if(u1)u1();if(u2)u2();if(u3)u3();if(u4)u4();if(u5)u5();if(u6)u6();if(u7)u7();if(u8)u8();};
   },[]);
 
   const saveO=o=>{setOrders(o);dbSet("orders",o);};
@@ -2366,6 +2814,7 @@ function App(){
   const saveVendors=v=>{setVendors(v);dbSet("vendors",v);};
   const saveContracts=cs=>{setContracts(cs);dbSet("contracts",cs);};
   const saveQuotes=qs=>{setQuotes(qs);dbSet("quotes",qs);};
+  const saveStatements=ss=>{setStatements(ss);dbSet("statements",ss);};
   const goOrder=id=>{setFocus({orderId:id});setTab("orders");};
   const goQuote=id=>{setFocus({quoteId:id});setTab("quotes");};
 
@@ -2405,7 +2854,7 @@ function App(){
       tab==="dashboard"&&E(Dashboard,{orders,saveOrders:saveO,quotes,goQuote}),
       tab==="clients"&&E(ClientList,{clients,saveClients:saveCl,orders,saveOrders:saveO}),
       tab==="quotes"&&E(QuoteList,{quotes,saveQuotes,orders,saveOrders:saveO,clients,saveClients:saveCl,managers:mgrs,goOrder,focusQuoteId:focus&&focus.quoteId}),
-      tab==="orders"&&E(OrderList,{orders,saveOrders:saveO,managers:mgrs,clients,focusOrderId:focus&&focus.orderId}),
+      tab==="orders"&&E(OrderList,{orders,saveOrders:saveO,managers:mgrs,clients,focusOrderId:focus&&focus.orderId,statements,saveStatements,saveClients:saveCl}),
       tab==="contracts"&&E(ContractList,{contracts,orders,vendors,clients,saveContracts,saveVendors,saveClients:saveCl}),
       tab==="forecast"&&E(CashForecast,{orders}),
       tab==="cashflow"&&E(CashFlow,{orders,cfData,saveCf,cfPassword,savePw,onLock:()=>{setCfUnlocked(false);setTab("dashboard");}})
