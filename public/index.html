@@ -182,6 +182,20 @@ const lastDayNextMonth = ds => {
   const mm=String(last.getMonth()+1).padStart(2,'0'), dd=String(last.getDate()).padStart(2,'0');
   return last.getFullYear()+'-'+mm+'-'+dd;
 };
+// ── 연월(YYYY-MM) 헬퍼 — 현금흐름 ──
+// n개월 뒤(앞)의 연월. 예: ymAdd('2026-12',1) → '2027-01'
+const ymAdd = (m,n) => { const t=(+m.slice(0,4))*12+(+m.slice(5,7))-1+n; return Math.floor(t/12)+'-'+String(t%12+1).padStart(2,'0'); };
+// a에서 b까지 몇 개월인지. 예: ymDiff('2026-11','2027-01') → 2
+const ymDiff = (a,b) => ((+b.slice(0,4))*12+(+b.slice(5,7)))-((+a.slice(0,4))*12+(+a.slice(5,7)));
+const ymLabel = m => m.slice(0,4)+'년 '+(+m.slice(5,7))+'월';
+const ymLastDay = m => new Date(+m.slice(0,4),+m.slice(5,7),0).getDate();
+// 날짜를 n개월 옮긴다. 말일은 옮긴 달의 말일로 유지하고, 그 달에 없는 날도 말일로.
+// 예: 2026-12-31 +2 → 2027-02-28,  2027-02-28 +1 → 2027-03-31,  2026-12-25 +1 → 2027-01-25
+const shiftDateMonths = (ds,n) => {
+  if(!/^\d{4}-\d{2}-\d{2}/.test(ds||'')) return ds||'';
+  const m=ymAdd(ds.slice(0,7),n), d=+ds.slice(8,10), last=ymLastDay(m);
+  return m+'-'+String(d>=ymLastDay(ds.slice(0,7))?last:Math.min(d,last)).padStart(2,'0');
+};
 // ── 계약서 관련 ──
 const KMJE_INFO = { name:'㈜케이엠제이', bizNo:'', ceo:'고명진', address:'충청남도 천안시 동남구 성남면 5산단2로 120' };
 // 숫자 → 한글금액 (일금 ○○○원정)
@@ -374,8 +388,13 @@ function Dashboard({orders,saveOrders,quotes,goQuote}){
     usd>0&&E('div',{style:{fontSize:13,fontWeight:600,color:'#059669',marginBottom:2}},'$'+Number(usd).toLocaleString('en-US')),
     E('div',{className:'kpi-sub'},sub)
   );
+  // 수주 합계는 올해(시작일 기준) 수주만 — 수주현황의 연도 카드와 같은 금액. 미수금 등 나머지 지표는 전체 연도 기준.
+  const curY=today.slice(0,4), prevY=String(+curY-1);
+  const oYear=o=>o.startDate?.slice(0,4)||'미정';
+  const yOrders=orders.filter(o=>oYear(o)===curY), pOrders=orders.filter(o=>oYear(o)===prevY);
+  const sumAmt=(list,usd)=>list.filter(o=>(o.currency==='USD')===usd).reduce((s,o)=>s+(o.projectAmount||0),0);
   const kpis=[
-    {lbl:'2026년 수주 합계',val:abbr(totKRW)+'원',usd:totUSD,sub:orders.filter(o=>o.projectAmount>0).length+'건',color:'#1e40af'},
+    {lbl:curY+'년 수주 합계',val:abbr(sumAmt(yOrders,false))+'원',usd:sumAmt(yOrders,true),sub:yOrders.filter(o=>o.projectAmount>0).length+'건'+(pOrders.length?' · '+prevY+'년 '+abbr(sumAmt(pOrders,false))+'원':''),color:'#1e40af'},
     {lbl:'총 미수금',val:abbr(balKRW)+'원',usd:balUSD,sub:'입금 대기',color:'#d97706'},
     {lbl:'당월 예상 수입',val:abbr(curInc)+'원',usd:0,sub:'전월 발행 계산서 기준',color:'#059669'},
     {lbl:'협력업체 미지급',val:abbr(subTot)+'원',usd:0,sub:'지급 예정 합계',color:'#dc2626'},
@@ -1688,9 +1707,16 @@ function ManagerModal({managers,onSave,onClose}){
 // ── CashFlow ─────────────────────────────────────────────
 function CashFlow({orders,cfData,saveCf,cfPassword,savePw,onLock}){
   const E=React.createElement;
-  const months=Array.from({length:12},(_,i)=>'2026-'+String(i+1).padStart(2,'0'));
-  const[sel,setSel]=useState(thisM);
-  const prevYm=(()=>{const d=new Date(sel+'-01');d.setMonth(d.getMonth()-1);return d.toISOString().slice(0,7);})();
+  const[sel,setSel]=useState(thisM);   // 열면 항상 이번 달
+  // 연도는 ◀ ▶ 로 전환. 범위 = 입력된 가장 이른 연도 ~ 내년 (해가 바뀌면 자동으로 늘어난다)
+  const selY=+sel.slice(0,4), curY=+thisM.slice(0,4);
+  const dataMonths=Object.keys(cfData||{}).filter(k=>/^\d{4}-\d{2}$/.test(k)).sort();
+  const minY=Math.min(curY,selY,...dataMonths.map(k=>+k.slice(0,4)));
+  const maxY=Math.max(curY+1,selY);
+  const months=Array.from({length:12},(_,i)=>selY+'-'+String(i+1).padStart(2,'0'));
+  const goYear=d=>{const y=selY+d;if(y>=minY&&y<=maxY)setSel(y+sel.slice(4));};
+  // 발행일 표시: 보고 있는 연도와 다르면 연도까지 (예: 26-12-20)
+  const dShort=d=>!d?'':d.slice(0,4)===sel.slice(0,4)?d.slice(5):d.slice(2);
 
   const curInc=[];
   orders.forEach(o=>o.payments.forEach(p=>{
@@ -1719,8 +1745,19 @@ function CashFlow({orders,cfData,saveCf,cfPassword,savePw,onLock}){
   const unpaidUSD=unpaidInv.filter(x=>x.currency==='USD').reduce((s,x)=>s+x.amount,0);
 
   const CF_DEFAULT={expenses:[],banks:[{id:'bk01',name:'기업은행(입출금)',balance:0},{id:'bk02',name:'기업은행 025',balance:0},{id:'bk03',name:'퇴직연금',balance:0},{id:'bk04',name:'마이너스',balance:0},{id:'bk05',name:'농협',balance:0},{id:'bk06',name:'피엠에이치',balance:0},{id:'bk07',name:'하나',balance:0}],loans:[{id:'ln01',name:'기업은행 회전대출',principal:0,repaid:0,rate:0,dueDate:''},{id:'ln02',name:'KB증권 혁신형',principal:291200000,repaid:0,rate:0,dueDate:''}],laborCost:140000000};
+  const hasData=!!cfData[sel];
   const cf=cfData[sel]||CF_DEFAULT;
   const sc=u=>saveCf({...cfData,[sel]:{...cf,...u}});
+  // 전월 내용 불러오기: 가장 가까운 이전 입력 달의 지출·인건비·은행 잔고·대출을 이 달로 복사
+  const srcM=dataMonths.filter(k=>k<sel).pop()||null;
+  const loadPrev=()=>{
+    if(!srcM)return;
+    if(hasData&&!window.confirm(ymLabel(sel)+'에 이미 입력된 지출·은행 잔고·대출 내용을\n'+ymLabel(srcM)+' 내용으로 바꿉니다. 계속할까요?'))return;
+    const src=JSON.parse(JSON.stringify(cfData[srcM]));
+    const n=ymDiff(srcM,sel);
+    src.expenses=(src.expenses||[]).map(e=>({...e,due:shiftDateMonths(e.due,n)}));   // 지출 예정일은 달 차이만큼 이동
+    saveCf({...cfData,[sel]:src});
+  };
 
   const totBk=(cf.banks||[]).reduce((s,b)=>s+(b.balance||0),0);
   const addBank=()=>sc({banks:[...(cf.banks||[]),{id:uid(),name:'',balance:0}]});
@@ -1753,7 +1790,21 @@ function CashFlow({orders,cfData,saveCf,cfPassword,savePw,onLock}){
         E('button',{className:'btn sm',onClick:onLock,style:{color:'#dc2626'}},'잠금')
       )
     ),
-    E('div',{className:'month-tabs'},...months.map(m=>E('button',{key:m,onClick:()=>setSel(m),className:'m-tab'+(sel===m?' on':'')},m.slice(5)+'월'))),
+    E('div',{style:{display:'flex',alignItems:'center',gap:12,flexWrap:'wrap',marginBottom:14}},
+      E('div',{style:{display:'flex',alignItems:'center',gap:4}},
+        E('button',{className:'btn sm',onClick:()=>goYear(-1),disabled:selY<=minY,title:'이전 연도',style:selY<=minY?{opacity:.35,cursor:'default'}:{}},'◀'),
+        E('div',{style:{fontSize:15,fontWeight:700,minWidth:66,textAlign:'center'}},selY+'년'),
+        E('button',{className:'btn sm',onClick:()=>goYear(1),disabled:selY>=maxY,title:'다음 연도',style:selY>=maxY?{opacity:.35,cursor:'default'}:{}},'▶')
+      ),
+      E('div',{className:'month-tabs',style:{marginBottom:0}},...months.map(m=>E('button',{key:m,onClick:()=>setSel(m),title:m===thisM?'이번 달':undefined,
+        className:'m-tab'+(sel===m?' on':''),style:m===thisM&&sel!==m?{borderColor:'#1e40af',color:'#1e40af',fontWeight:600}:{}},m.slice(5)+'월'))),
+      sel!==thisM&&E('button',{className:'btn sm',onClick:()=>setSel(thisM)},'이번 달'),
+      hasData&&srcM&&E('button',{className:'btn sm',onClick:loadPrev,title:'지출 항목·인건비·은행 잔고·대출 현황을 '+ymLabel(srcM)+' 내용으로 바꿉니다',style:{marginLeft:'auto'}},ymLabel(srcM)+' 내용 불러오기')
+    ),
+    !hasData&&srcM&&E('div',{style:{display:'flex',alignItems:'center',gap:12,flexWrap:'wrap',background:'#eff6ff',border:'1px solid #bfdbfe',borderRadius:8,padding:'10px 14px',marginBottom:14,fontSize:12,color:'#1e3a8a'}},
+      E('span',null,ymLabel(sel)+'은 아직 입력된 내용이 없습니다. 지출 항목·인건비·은행 잔고·대출 현황을 이전 달에서 가져올 수 있습니다.'),
+      E('button',{className:'btn sm pri',onClick:loadPrev,style:{marginLeft:'auto'}},ymLabel(srcM)+' 내용 불러오기')
+    ),
     E('div',{className:'kpis',style:{gridTemplateColumns:'repeat(5,1fr)',marginBottom:14}},
       ...[
         ['당월 수입 (미입금)',abbr(totCur)+'원','당월 이전 발행 · 미입금 전체','#059669'],
@@ -1795,7 +1846,7 @@ function CashFlow({orders,cfData,saveCf,cfPassword,savePw,onLock}){
                   ...curInc.map((x,i)=>E('tr',{key:i},
                     E('td',{style:{fontWeight:500}},x.name),
                     E('td',{style:{color:'#64748b',fontSize:11,maxWidth:120,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},x.desc),
-                    E('td',{style:{fontSize:11,color:'#64748b'}},x.date?.slice(5)),
+                    E('td',{style:{fontSize:11,color:'#64748b',whiteSpace:'nowrap'}},dShort(x.date)),
                     E('td',{className:'mono',style:{textAlign:'right'}},fmtCur(x.amount,x.currency))
                   )),
                   E('tr',null,E('td',{colSpan:3,style:{fontWeight:600}},'합계'),E('td',{className:'mono',style:{textAlign:'right',fontWeight:700,color:'#059669'}},fmt(totCur)+'원'))
@@ -1814,7 +1865,7 @@ function CashFlow({orders,cfData,saveCf,cfPassword,savePw,onLock}){
                   ...nxtInc.map((x,i)=>E('tr',{key:i},
                     E('td',{style:{fontWeight:500}},x.name),
                     E('td',{style:{color:'#64748b',fontSize:11,maxWidth:120,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},x.desc),
-                    E('td',{style:{fontSize:11,color:'#64748b'}},x.date?.slice(5)),
+                    E('td',{style:{fontSize:11,color:'#64748b',whiteSpace:'nowrap'}},dShort(x.date)),
                     E('td',{className:'mono',style:{textAlign:'right'}},fmtCur(x.amount,x.currency))
                   )),
                   E('tr',null,E('td',{style:{fontWeight:600}},'합계'),E('td'),E('td'),E('td',{className:'mono',style:{textAlign:'right',fontWeight:700,color:'#1e40af'}},fmt(totNxt)+'원'))
