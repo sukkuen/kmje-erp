@@ -226,8 +226,32 @@ const shiftDateMonths = (ds,n) => {
   const m=ymAdd(ds.slice(0,7),n), d=+ds.slice(8,10), last=ymLastDay(m);
   return m+'-'+String(d>=ymLastDay(ds.slice(0,7))?last:Math.min(d,last)).padStart(2,'0');
 };
+// ── 거래처 표시 이름 ──
+// 거래처 관리의 상호명은 사업자등록 기준((주)·주식회사 포함)으로 두고, 훑어보는 화면에서는 그 표기를 뺀 이름을 보여 준다.
+// 거래명세서·계약서 문서·거래처 관리는 상호명 그대로 쓴다. 저장된 이름은 바꾸지 않는다.
+const CORP_RE = /주식회사|[(（]\s*주\s*[)）]|㈜/g;
+const shortName = n => {
+  const s=String(n==null?'':n);
+  if(s.search(CORP_RE)<0) return s;
+  const parts=s.split(CORP_RE).map(x=>x.trim()).filter(Boolean);
+  if(!parts.length) return s.trim();
+  // 뺀 자리는 한 칸 띄우되, 괄호와 맞닿은 곳은 붙인다: '한화솔루션(주)티디아이' → '한화솔루션 티디아이', '[폐업]주식회사 씨티' → '[폐업]씨티'
+  return parts.reduce((a,b)=>a+((/[\[\](（]$/.test(a)||/^[(（\[\])）]/.test(b))?'':' ')+b);
+};
+const clientKey = n => shortName(n).replace(/\s+/g,'').toLowerCase();                  // 같은 거래처인지 견줄 때 쓰는 값
+const clientHas = (n,q) => { const s=String(n||'').toLowerCase(); return s.includes(q)||shortName(s).includes(q); };   // 검색: 어느 쪽 이름으로 쳐도 찾는다 (q 는 소문자)
+const byClient = (a,b) => shortName(a).localeCompare(shortName(b));
+// 적은 이름으로 등록 거래처 찾기: 상호명이 정확히 같으면 그것, 아니면 (주)·주식회사·띄어쓰기만 다른 거래처가 하나뿐일 때 그것
+const findClient = (clients,name) => {
+  const nm=String(name||'').trim(); if(!nm) return null;
+  const list=clients||[];
+  const exact=list.find(c=>c.name===nm); if(exact) return exact;
+  const k=clientKey(nm); if(!k) return null;
+  const same=list.filter(c=>clientKey(c.name)===k);
+  return same.length===1?same[0]:null;
+};
 // ── 계약서 관련 ──
-const KMJE_INFO = { name:'㈜케이엠제이', bizNo:'', ceo:'고명진', address:'충청남도 천안시 동남구 성남면 5산단2로 120' };
+const KMJE_INFO ={ name:'㈜케이엠제이', bizNo:'', ceo:'고명진', address:'충청남도 천안시 동남구 성남면 5산단2로 120' };
 // 숫자 → 한글금액 (일금 ○○○원정)
 const _hanNum = n => {
   n=Math.floor(Math.abs(Number(n)||0)); if(n===0) return '영';
@@ -596,7 +620,7 @@ function Dashboard({orders,saveOrders,quotes,goQuote}){
   // 발행 요청된 결제항목 수집 (요청됐고 아직 미발행). 발행일 입력되면 자동 제외됨.
   const reqItems=[];
   orders.forEach(o=>(o.payments||[]).forEach(p=>{if(p.invoiceRequested&&!p.invoiceDate)reqItems.push({o,p});}));
-  reqItems.sort((a,b)=>(a.o.clientName||'').localeCompare(b.o.clientName||'')||(a.o.startDate||'').localeCompare(b.o.startDate||''));
+  reqItems.sort((a,b)=>byClient(a.o.clientName,b.o.clientName)||(a.o.startDate||'').localeCompare(b.o.startDate||''));
   const issueP=(orderId,payId,date)=>{if(!saveOrders)return;saveOrders(orders.map(o=>o.id!==orderId?o:{...o,payments:o.payments.map(p=>p.id!==payId?p:{...p,invoiceDate:date||null})}));};
   const reqInpS={background:'#fff',border:'1px solid #e2e8f0',borderRadius:5,padding:'4px 7px',color:'#1e293b',fontSize:11,fontFamily:'inherit',outline:'none'};
   return E('div',null,
@@ -615,7 +639,7 @@ function Dashboard({orders,saveOrders,quotes,goQuote}){
           E('thead',null,E('tr',null,...['수주번호','거래처','수행내용','담당','구분','금액','발행일 입력'].map(h=>E('th',{key:h,style:['금액'].includes(h)?{textAlign:'right'}:['구분','담당','발행일 입력'].includes(h)?{textAlign:'center'}:{}},h)))),
           E('tbody',null,...reqItems.map(({o,p})=>E('tr',{key:o.id+'_'+p.id},
             E('td',{className:'mono',style:{fontSize:11,fontWeight:600,color:'#1e40af'}},o.orderNo),
-            E('td',{style:{fontWeight:500}},o.clientName),
+            E('td',{style:{fontWeight:500},title:o.clientName},shortName(o.clientName)),
             E('td',{style:{color:'#64748b',maxWidth:220,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},o.description),
             E('td',{style:{textAlign:'center'}},E('span',{className:'badge b-gray'},o.manager)),
             E('td',{style:{textAlign:'center'}},E('span',{className:'badge b-yellow'},p.type)),
@@ -635,7 +659,7 @@ function Dashboard({orders,saveOrders,quotes,goQuote}){
             const b=oBalance(o);const pct=o.projectAmount?Math.round(((o.projectAmount-b)/o.projectAmount)*100):0;
             return E('tr',{key:o.id},
               E('td',{className:'mono',style:{fontSize:11}},o.orderNo),
-              E('td',{style:{fontWeight:500}},o.clientName),
+              E('td',{style:{fontWeight:500},title:o.clientName},shortName(o.clientName)),
               E('td',{style:{color:'#64748b',maxWidth:170,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},o.description),
               E('td',null,E('span',{className:'badge b-gray'},o.manager)),
               E('td',{style:{fontSize:11,color:'#64748b'}},o.endDate||'진행중'),
@@ -865,7 +889,7 @@ function OrderModal({order,onSave,onClose,managers,clients,orders,year}){
         E('div',null,lbl('거래처명'),
           E('select',{style:iS,value:f.clientName,onChange:e=>onClientChange(e.target.value)},
             E('option',{value:''},'-- 거래처 선택 --'),
-            ...(clients||[]).sort((a,b)=>a.code.localeCompare(b.code)).map(cl=>E('option',{key:cl.id,value:cl.name},'['+cl.code+'] '+cl.name))
+            ...(clients||[]).sort((a,b)=>a.code.localeCompare(b.code)).map(cl=>E('option',{key:cl.id,value:cl.name},'['+cl.code+'] '+shortName(cl.name)))
           )
         ),
         E('div',null,
@@ -1267,12 +1291,12 @@ function OrderList({orders,saveOrders,managers,clients,focusOrderId,statements,s
   const filtered=yearOrders.filter(o=>{
     if(mgr!=='all'&&o.manager!==mgr)return false;
     if(status!=='all'){const[sl]=getSt(o);if(sl!==status)return false;}
-    if(srch){const q=srch.toLowerCase();if(!o.clientName.toLowerCase().includes(q)&&!o.description.toLowerCase().includes(q)&&!(o.orderNo||'').includes(q)&&!(o.contactName||'').toLowerCase().includes(q))return false;}
+    if(srch){const q=srch.toLowerCase();if(!clientHas(o.clientName,q)&&!o.description.toLowerCase().includes(q)&&!(o.orderNo||'').includes(q)&&!(o.contactName||'').toLowerCase().includes(q))return false;}
     return true;
   }).sort((a,b)=>{
     let va,vb;
     if(sortKey==='no'){va=orderSeq(a);vb=orderSeq(b);}
-    else if(sortKey==='client'){va=a.clientName||'';vb=b.clientName||'';}
+    else if(sortKey==='client'){va=shortName(a.clientName);vb=shortName(b.clientName);}
     else if(sortKey==='manager'){va=a.manager||'';vb=b.manager||'';}
     else if(sortKey==='status'){const ORDER={'미수':0,'진행중':1,'완료':2,'금액미정':3};va=ORDER[getSt(a)[0]]??9;vb=ORDER[getSt(b)[0]]??9;}
     else{va=orderSeq(a);vb=orderSeq(b);}
@@ -1288,8 +1312,11 @@ function OrderList({orders,saveOrders,managers,clients,focusOrderId,statements,s
     setDelTarget(null);
   };
   // 거래명세서 열기: {stmt} 기존 문서 / {payment} 그 결제항목으로 새로 / {} 수주 전체로 새로
-  const openStmt=(o,arg)=>setStmtEd({orderId:o.id,doc:arg.stmt||mkStmtDraft(o,arg.payment||null,clients,stList)});
+  // 명세서에 적힌 거래처명은 발행 당시 이름이다. 그 뒤 거래처 이름이 바뀌었어도 같은 거래처로 찾도록 수주의 현재 거래처명으로 본다.
+  const curClient=s=>{const so=orders.find(x=>x.id===s.orderId);return so&&so.clientName?so.clientName:s.clientName;};
+  const openStmt=(o,arg)=>setStmtEd({orderId:o.id,doc:arg.stmt||mkStmtDraft(o,arg.payment||null,clients,stList.map(s=>curClient(s)===s.clientName?s:{...s,clientName:curClient(s)}))});
   const saveStmt=rec=>{
+    if(curClient(rec)!==rec.clientName)rec={...rec,clientName:curClient(rec)};
     saveStatements(stList.some(s=>s.id===rec.id)?stList.map(s=>s.id===rec.id?rec:s):[...stList,rec]);
     // 명세서에 적은 주소·전화를 거래처 관리에 채워 둔다 (비어 있을 때만, 이름이 정확히 같은 거래처)
     const cl=(clients||[]).find(c=>c.name===rec.clientName), b=rec.buyer||{};
@@ -1316,7 +1343,7 @@ function OrderList({orders,saveOrders,managers,clients,focusOrderId,statements,s
         const recv=(o.payments||[]).filter(p=>p.receivedDate).reduce((s,p)=>s+(p.amount||0),0);
         const bal=oBalance(o);const inv=invSummary(o);
         return {
-          'No':idx+1,'수주번호':o.orderNo||'','거래처':o.clientName||'','수행내용':o.description||'',
+          'No':idx+1,'수주번호':o.orderNo||'','거래처':shortName(o.clientName),'수행내용':o.description||'',
           '담당':o.manager||'','시작일':o.startDate||'','완료예정':o.endDate||'','통화':o.currency||'KRW',
           '수주금액':o.projectAmount||0,'입금액':recv,'미수금':bal>0?bal:0,
           '상태':getSt(o)[0],'계산서':inv.cls==='none'?'':inv.label,'비고':o.note||'',
@@ -1339,7 +1366,7 @@ function OrderList({orders,saveOrders,managers,clients,focusOrderId,statements,s
       payment:stmtEd.doc.paymentId?(stmtOrder.payments||[]).find(p=>p.id===stmtEd.doc.paymentId)||null:null,
       onSave:saveStmt,onDelete:delStmt,onClose:()=>setStmtEd(null)}),
     delTarget&&E(DeleteModal,{
-      message:E('span',null,'거래처 ',E('strong',null,delTarget.clientName),' / ',E('span',{style:{color:'#1e40af'}},delTarget.description||delTarget.orderNo),' 수주 건이 영구 삭제됩니다.',
+      message:E('span',null,'거래처 ',E('strong',null,shortName(delTarget.clientName)),' / ',E('span',{style:{color:'#1e40af'}},delTarget.description||delTarget.orderNo),' 수주 건이 영구 삭제됩니다.',
         stList.some(s=>s.orderId===delTarget.id)&&' 이 수주에서 발행한 거래명세서 '+stList.filter(s=>s.orderId===delTarget.id).length+'건도 함께 삭제됩니다.'),
       onConfirm:confirmDel,onClose:()=>setDelTarget(null)
     }),
@@ -1391,7 +1418,7 @@ function OrderList({orders,saveOrders,managers,clients,focusOrderId,statements,s
                   E('td',{style:{color:'#94a3b8',fontSize:11}},idx+1),
                   E('td',{className:'mono',style:{fontSize:11,fontWeight:600,color:'#1e40af'}},o.orderNo),
                   E('td',{style:{fontWeight:500,maxWidth:120,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'},title:[o.contactName,o.contactPhone,o.contactEmail].filter(Boolean).join(' / ')||undefined},
-                    o.clientName,
+                    shortName(o.clientName),
                     o.contactName&&E('div',{style:{fontSize:10,fontWeight:400,color:'#94a3b8',overflow:'hidden',textOverflow:'ellipsis'}},'👤 '+o.contactName)
                   ),
                   E('td',{style:{color:'#64748b',maxWidth:180,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontSize:11}},o.description),
@@ -1438,9 +1465,9 @@ function ClientCombo({value,onChange,clients,style}){
   const[typed,setTyped]=useState(false);   // 열고 나서 글자를 치기 전에는 전체 목록을 보여준다
   const boxRef=useRef(null);
   const listRef=useRef(null);
-  const sorted=[...(clients||[])].sort((a,b)=>a.code.localeCompare(b.code)||a.name.localeCompare(b.name));
+  const sorted=[...(clients||[])].sort((a,b)=>a.code.localeCompare(b.code)||byClient(a.name,b.name));
   const q=(value||'').trim().toLowerCase();
-  const list=(!typed||!q)?sorted:sorted.filter(c=>c.name.toLowerCase().includes(q)||c.code.includes(q));
+  const list=(!typed||!q)?sorted:sorted.filter(c=>clientHas(c.name,q)||c.code.includes(q));
   useEffect(()=>{
     if(!open)return;
     const h=e=>{if(boxRef.current&&!boxRef.current.contains(e.target))setOpen(false);};
@@ -1449,7 +1476,7 @@ function ClientCombo({value,onChange,clients,style}){
   },[open]);
   useEffect(()=>{if(open&&hi>=0&&listRef.current&&listRef.current.children[hi])listRef.current.children[hi].scrollIntoView({block:'nearest'});},[hi,open]);
   const show=()=>{setOpen(true);setTyped(false);setHi(-1);};
-  const pick=c=>{onChange(c.name);setOpen(false);setHi(-1);};
+  const pick=c=>{onChange(c.name);setOpen(false);setHi(-1);setTyped(false);};
   const onKey=e=>{
     if(e.key==='ArrowDown'){e.preventDefault();if(!open){show();return;}setHi(h=>Math.min(h+1,list.length-1));}
     else if(e.key==='ArrowUp'){e.preventDefault();setHi(h=>Math.max(h-1,0));}
@@ -1457,7 +1484,8 @@ function ClientCombo({value,onChange,clients,style}){
     else if(e.key==='Escape'||e.key==='Tab'){setOpen(false);}
   };
   return E('div',{ref:boxRef,style:{position:'relative'}},
-    E('input',{style:{...style,paddingRight:26},value:value||'',placeholder:'클릭해서 목록에서 선택 · 없으면 직접 입력',autoComplete:'off',
+    // 값은 상호명 그대로 들고 있고, 글자를 치는 중이 아닐 때는 다른 화면처럼 (주)·주식회사를 뺀 이름으로 보여 준다
+    E('input',{style:{...style,paddingRight:26},value:typed?(value||''):shortName(value),placeholder:'클릭해서 목록에서 선택 · 없으면 직접 입력',autoComplete:'off',
       onFocus:show,
       onClick:()=>{if(!open)show();},
       onChange:e=>{onChange(e.target.value);setOpen(true);setTyped(true);setHi(-1);},
@@ -1468,7 +1496,7 @@ function ClientCombo({value,onChange,clients,style}){
         ? E('div',{style:{padding:'8px 10px',fontSize:11,color:'#94a3b8'}},'일치하는 거래처가 없습니다. 입력한 이름 그대로 저장됩니다.')
         : list.map((c,i)=>E('div',{key:c.id,onMouseDown:e=>{e.preventDefault();pick(c);},onMouseEnter:()=>setHi(i),style:{padding:'6px 10px',fontSize:12,cursor:'pointer',display:'flex',gap:8,alignItems:'center',background:i===hi?'#eff6ff':'#fff'}},
             E('span',{className:'mono',style:{color:'#94a3b8',fontSize:11,flexShrink:0}},'['+c.code+']'),
-            E('span',{style:{fontWeight:c.name===value?700:400,color:c.name===value?'#1e40af':'#1e293b'}},c.name)))
+            E('span',{style:{fontWeight:c.name===value?700:400,color:c.name===value?'#1e40af':'#1e293b'}},shortName(c.name))))
     )
   );
 }
@@ -1508,9 +1536,11 @@ function QuoteModal({quote,quotes,orders,onSave,onClose,managers,clients,year}){
     if((quotes||[]).some(q=>q.id!==f.id&&(q.quoteNo||'').trim()===no)){alert('이미 사용 중인 견적번호입니다: '+no);return;}
     if(!f.submitDate){alert('제출일을 입력하세요.');return;}
     if(!(f.clientName||'').trim()){alert('거래처를 입력하세요.');return;}
-    onSave({...f,quoteNo:no,clientName:f.clientName.trim()});
+    // (주)·주식회사를 빼고 적었어도 등록 거래처면 등록된 상호명으로 저장한다 (같은 거래처가 두 이름으로 갈리지 않게)
+    const reg=findClient(clients,f.clientName);
+    onSave({...f,quoteNo:no,clientName:reg?reg.name:f.clientName.trim()});
   };
-  const cl=(clients||[]).find(c=>c.name===(f.clientName||'').trim());
+  const cl=findClient(clients,f.clientName);
   const mgrList=(!f.manager||(managers||[]).includes(f.manager))?(managers||[]):[f.manager,...(managers||[])];
   const iS={background:'#f8fafc',border:'1px solid #e2e8f0',borderRadius:6,padding:'6px 9px',color:'#1e293b',fontSize:12,fontFamily:'inherit',outline:'none',width:'100%'};
   const wS={...iS,background:'#fff'};
@@ -1532,7 +1562,7 @@ function QuoteModal({quote,quotes,orders,onSave,onClose,managers,clients,year}){
       E('div',{style:{display:'grid',gridTemplateColumns:'2fr 1fr',gap:10,marginBottom:10}},
         E('div',null,lbl('거래처 (목록에서 고르거나 직접 입력)'),
           E(ClientCombo,{value:f.clientName,onChange:v=>sf('clientName',v),clients,style:iS}),
-          (f.clientName||'').trim()&&E('div',{style:{fontSize:10,marginTop:3,color:cl?'#059669':'#d97706'}},cl?'✓ 등록 거래처 ['+cl.code+']':'미등록 업체 · 수주 전환 시 거래처로 등록됩니다')
+          (f.clientName||'').trim()&&E('div',{style:{fontSize:10,marginTop:3,color:cl?'#059669':'#d97706'}},cl?'✓ 등록 거래처 ['+cl.code+'] '+cl.name:'미등록 업체 · 수주 전환 시 거래처로 등록됩니다')
         ),
         E('div',null,lbl('유효기간 (선택)'),E('input',{type:'date',style:iS,value:f.validUntil||'',onChange:e=>sf('validUntil',e.target.value)}))
       ),
@@ -1634,7 +1664,7 @@ function QuoteDetail({quote,order}){
 function QuoteConvertModal({quote,orders,clients,onNewOrder,onLink,onClose}){
   const E=React.createElement;
   const q=quote;
-  const registered=(clients||[]).some(c=>c.name===q.clientName);
+  const registered=!!findClient(clients,q.clientName);
   const[step,setStep]=useState('choose');   // choose | client | link
   const[code,setCode]=useState(()=>nextClientCode(clients));
   const[name,setName]=useState(q.clientName||'');
@@ -1643,9 +1673,10 @@ function QuoteConvertModal({quote,orders,clients,onNewOrder,onLink,onClose}){
   const lbl=t=>E('div',{style:{fontSize:11,color:'#64748b',marginBottom:3}},t);
   // 다른 견적에 이미 연결된 수주는 후보에서 제외
   const cand=(orders||[]).filter(o=>!o.quoteId||o.quoteId===q.id).sort((a,b)=>(b.orderNo||'').localeCompare(a.orderNo||''));
-  const same=cand.filter(o=>o.clientName===q.clientName), rest=cand.filter(o=>o.clientName!==q.clientName);
+  const qKey=clientKey(q.clientName);
+  const same=cand.filter(o=>clientKey(o.clientName)===qKey), rest=cand.filter(o=>clientKey(o.clientName)!==qKey);
   const short=s=>{s=s||'';return s.length>28?s.slice(0,28)+'…':s;};
-  const optLabel=o=>(o.orderNo||'(번호없음)')+' · '+(o.clientName||'')+' · '+short(o.description)+(o.projectAmount?' · '+fmtCur(o.projectAmount,o.currency):'');
+  const optLabel=o=>(o.orderNo||'(번호없음)')+' · '+shortName(o.clientName)+' · '+short(o.description)+(o.projectAmount?' · '+fmtCur(o.projectAmount,o.currency):'');
   const regNext=()=>{
     const nm=name.trim(),cd=code.trim();
     if(!nm){alert('상호명을 입력하세요.');return;}
@@ -1662,7 +1693,7 @@ function QuoteConvertModal({quote,orders,clients,onNewOrder,onLink,onClose}){
         E('button',{className:'btn sm',onClick:onClose},'✕')
       ),
       E('div',{style:{background:'#f8fafc',border:'1px solid #e2e8f0',borderRadius:8,padding:'10px 14px',marginBottom:16,fontSize:12,lineHeight:1.7}},
-        E('div',null,E('span',{className:'mono',style:{fontWeight:700,color:'#1e40af',marginRight:8}},q.quoteNo),E('strong',null,q.clientName)),
+        E('div',null,E('span',{className:'mono',style:{fontWeight:700,color:'#1e40af',marginRight:8}},q.quoteNo),E('strong',null,shortName(q.clientName))),
         E('div',{style:{color:'#64748b'}},(q.description||'견적명 없음')+' · ',E('strong',{style:{color:'#1e293b'}},fmtCur(qAmount(q),q.currency)))
       ),
       step==='choose'&&E(Fragment,null,
@@ -1685,7 +1716,7 @@ function QuoteConvertModal({quote,orders,clients,onNewOrder,onLink,onClose}){
         E('div',{style:{marginBottom:18}},lbl('연결할 수주'),
           E('select',{style:iS,value:sel,onChange:e=>setSel(e.target.value)},
             E('option',{value:''},'-- 수주 선택 --'),
-            same.length>0&&E('optgroup',{label:'같은 거래처 ('+q.clientName+')'},...same.map(o=>E('option',{key:o.id,value:o.id},optLabel(o)))),
+            same.length>0&&E('optgroup',{label:'같은 거래처 ('+shortName(q.clientName)+')'},...same.map(o=>E('option',{key:o.id,value:o.id},optLabel(o)))),
             rest.length>0&&E('optgroup',{label:same.length?'그 외 수주':'전체 수주'},...rest.map(o=>E('option',{key:o.id,value:o.id},optLabel(o))))
           )
         ),
@@ -1728,12 +1759,12 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
   const filtered=yearQuotes.filter(q=>{
     if(mgr!=='all'&&q.manager!==mgr)return false;
     if(status!=='all'&&q.status!==status)return false;
-    if(srch){const s=srch.toLowerCase();if(![q.quoteNo,q.clientName,q.description,q.contactName].some(v=>(v||'').toLowerCase().includes(s)))return false;}
+    if(srch){const s=srch.toLowerCase();if(![q.quoteNo,q.clientName,shortName(q.clientName),q.description,q.contactName].some(v=>(v||'').toLowerCase().includes(s)))return false;}
     return true;
   }).sort((a,b)=>{
     let va,vb;
     if(sortKey==='date'){va=a.submitDate||'';vb=b.submitDate||'';}
-    else if(sortKey==='client'){va=a.clientName||'';vb=b.clientName||'';}
+    else if(sortKey==='client'){va=shortName(a.clientName);vb=shortName(b.clientName);}
     else if(sortKey==='manager'){va=a.manager||'';vb=b.manager||'';}
     else if(sortKey==='amount'){va=qAmount(a);vb=qAmount(b);}
     else if(sortKey==='status'){const OD={'제출':0,'보류':1,'수주':2,'실주':3};va=OD[a.status]??9;vb=OD[b.status]??9;}
@@ -1777,6 +1808,10 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
     if(reg){
       if(!clients.some(c=>c.name===reg.name))saveClients([...clients,{id:uid(),code:reg.code,name:reg.name,ceo:'',phone:'',email:'',address:'',note:'',bizNo:''}]);
       if(reg.name!==q.clientName){nq={...q,clientName:reg.name};saveQuotes(quotes.map(x=>x.id===q.id?nq:x));}
+    }else{
+      // 견적에 (주)·주식회사 없이 적혀 있던 등록 거래처: 수주 등록 창의 거래처 선택이 맞도록 등록된 상호명으로 맞춘다
+      const rc=findClient(clients,q.clientName);
+      if(rc&&rc.name!==q.clientName){nq={...q,clientName:rc.name};saveQuotes(quotes.map(x=>x.id===q.id?nq:x));}
     }
     setConv({q:nq,step:'order',draft:mkDraft(nq)});
   };
@@ -1802,7 +1837,7 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
       const rows=filtered.map((q,idx)=>{
         const revs=qRevs(q);const lo=orderOf(q);
         return {
-          'No':idx+1,'견적번호':q.quoteNo||'','제출일':q.submitDate||'','거래처':q.clientName||'','견적명':q.description||'',
+          'No':idx+1,'견적번호':q.quoteNo||'','제출일':q.submitDate||'','거래처':shortName(q.clientName),'견적명':q.description||'',
           '담당':q.manager||'','통화':q.currency||'KRW','최초 견적금액':revs.length?(revs[0].amount||0):0,'현재 견적금액':qAmount(q),'차수':revs.length,
           '유효기간':q.validUntil||'','상태':q.status||'','결정일':q.decidedDate||'','실주 사유':[q.lostReason,q.lostNote].filter(Boolean).join(' / '),
           '수주번호':q.status==='수주'?(lo?(lo.orderNo||''):(q.orderNo||'')):'',
@@ -1835,7 +1870,7 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
   return E(Fragment,null,
     modal&&E(QuoteModal,{quote:modal==='new'?null:modal,quotes,orders,onSave:save,onClose:()=>setModal(null),managers,clients,year}),
     delTarget&&E(DeleteModal,{
-      message:E('span',null,'견적 ',E('strong',null,delTarget.quoteNo),' (',delTarget.clientName,' / ',E('span',{style:{color:'#1e40af'}},delTarget.description||'견적명 없음'),') 이 영구 삭제됩니다.',delTarget.status==='수주'?' 연결된 수주는 수주현황에 그대로 남습니다.':''),
+      message:E('span',null,'견적 ',E('strong',null,delTarget.quoteNo),' (',shortName(delTarget.clientName),' / ',E('span',{style:{color:'#1e40af'}},delTarget.description||'견적명 없음'),') 이 영구 삭제됩니다.',delTarget.status==='수주'?' 연결된 수주는 수주현황에 그대로 남습니다.':''),
       onConfirm:confirmDel,onClose:()=>setDelTarget(null)
     }),
     conv&&conv.step==='choose'&&E(QuoteConvertModal,{quote:conv.q,orders,clients,onNewOrder:reg=>startNewOrder(conv.q,reg),onLink:oid=>linkOrder(conv.q,oid),onClose:()=>setConv(null)}),
@@ -1897,7 +1932,7 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
                     E('td',{className:'mono',style:{fontSize:11,fontWeight:600,color:'#1e40af',whiteSpace:'nowrap'}},q.quoteNo),
                     E('td',{style:{fontSize:11,color:'#64748b',whiteSpace:'nowrap'}},q.submitDate||'—'),
                     E('td',{style:{fontWeight:500,maxWidth:130,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'},title:[q.contactName,q.contactPhone,q.contactEmail].filter(Boolean).join(' / ')||undefined},
-                      q.clientName,
+                      shortName(q.clientName),
                       q.contactName&&E('div',{style:{fontSize:10,fontWeight:400,color:'#94a3b8',overflow:'hidden',textOverflow:'ellipsis'}},'👤 '+q.contactName)
                     ),
                     E('td',{style:{color:'#64748b',maxWidth:220,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontSize:11}},q.description),
@@ -1968,7 +2003,7 @@ function QuoteDashCard({quotes,goQuote}){
         E('thead',null,E('tr',null,...['견적번호','거래처','견적명','담당','견적금액','마지막 제출','후속 관리'].map(h=>E('th',{key:h,style:h==='견적금액'?{textAlign:'right'}:['담당','후속 관리'].includes(h)?{textAlign:'center'}:{}},h)))),
         E('tbody',null,...follow.map(({q,fw})=>E('tr',{key:q.id,style:{cursor:'pointer'},title:'견적현황에서 보기',onClick:()=>goQuote&&goQuote(q.id)},
           E('td',{className:'mono',style:{fontSize:11,fontWeight:600,color:'#1e40af'}},q.quoteNo),
-          E('td',{style:{fontWeight:500}},q.clientName),
+          E('td',{style:{fontWeight:500},title:q.clientName},shortName(q.clientName)),
           E('td',{style:{color:'#64748b',maxWidth:260,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},q.description),
           E('td',{style:{textAlign:'center'}},E('span',{className:'badge b-gray'},q.manager)),
           E('td',{className:'mono',style:{textAlign:'right',color:q.currency==='USD'?'#059669':'inherit'}},fmtCur(qAmount(q),q.currency)),
@@ -2016,11 +2051,11 @@ function ClientModal({client,onSave,onClose}){
 }
 
 // ── ClientList ───────────────────────────────────────────
-function ClientList({clients,saveClients,orders,saveOrders}){
+function ClientList({clients,saveClients,orders,saveOrders,quotes,saveQuotes,statements,saveStatements}){
   const E=React.createElement;
   const[modal,setModal]=useState(null);
   const[srch,setSrch]=useState("");
-  const filtered=(clients||[]).filter(c=>c.name.includes(srch)||c.code.includes(srch)||(c.phone||"").includes(srch));
+  const filtered=(clients||[]).filter(c=>c.name.includes(srch)||shortName(c.name).includes(srch)||c.code.includes(srch)||(c.phone||"").includes(srch));
   const del=id=>{if(window.confirm("삭제하시겠습니까?"))saveClients(clients.filter(c=>c.id!==id));};
   const save=cl=>{
     const existing=clients.find(x=>x.id===cl.id);
@@ -2029,6 +2064,11 @@ function ClientList({clients,saveClients,orders,saveOrders}){
       if(existing.name!==cl.name&&orders&&saveOrders){
         const updatedOrders=orders.map(o=>o.clientName===existing.name?{...o,clientName:cl.name}:o);
         saveOrders(updatedOrders);
+      }
+      // 견적과 거래명세서 기록의 거래처명도 같이 바꾼다 (해당 건이 있을 때만 저장)
+      if(existing.name!==cl.name){
+        if(quotes&&saveQuotes&&quotes.some(q=>q.clientName===existing.name))saveQuotes(quotes.map(q=>q.clientName===existing.name?{...q,clientName:cl.name}:q));
+        if(statements&&saveStatements&&statements.some(s=>s.clientName===existing.name))saveStatements(statements.map(s=>s.clientName===existing.name?{...s,clientName:cl.name}:s));
       }
       saveClients(clients.map(x=>x.id===cl.id?cl:x));
     } else {
@@ -2166,14 +2206,14 @@ function CashFlow({orders,cfData,saveCf,cfPassword,savePw,onLock}){
   const curInc=[];
   orders.forEach(o=>o.payments.forEach(p=>{
     if(p.invoiceDate&&ym(p.invoiceDate)<sel&&!p.receivedDate)
-      curInc.push({name:o.clientName,desc:o.description,date:p.invoiceDate,amount:p.amount,type:p.type,currency:o.currency||'KRW'});
+      curInc.push({name:shortName(o.clientName),desc:o.description,date:p.invoiceDate,amount:p.amount,type:p.type,currency:o.currency||'KRW'});
   }));
   curInc.sort((a,b)=>a.date.localeCompare(b.date));
 
   const nxtInc=[];
   orders.forEach(o=>o.payments.forEach(p=>{
     if(p.invoiceDate&&ym(p.invoiceDate)===sel&&!p.receivedDate)
-      nxtInc.push({name:o.clientName,desc:o.description,date:p.invoiceDate,amount:p.amount,type:p.type,currency:o.currency||'KRW'});
+      nxtInc.push({name:shortName(o.clientName),desc:o.description,date:p.invoiceDate,amount:p.amount,type:p.type,currency:o.currency||'KRW'});
   }));
   nxtInc.sort((a,b)=>a.date.localeCompare(b.date));
 
@@ -2183,7 +2223,7 @@ function CashFlow({orders,cfData,saveCf,cfPassword,savePw,onLock}){
   const unpaidInv=[];
   orders.forEach(o=>o.payments.forEach(p=>{
     if(!p.invoiceDate&&(p.amount||0)>0)
-      unpaidInv.push({orderNo:o.orderNo,clientName:o.clientName,desc:o.description,type:p.type,amount:p.amount,currency:o.currency||'KRW',endDate:o.endDate,manager:o.manager});
+      unpaidInv.push({orderNo:o.orderNo,clientName:shortName(o.clientName),desc:o.description,type:p.type,amount:p.amount,currency:o.currency||'KRW',endDate:o.endDate,manager:o.manager});
   }));
   unpaidInv.sort((a,b)=>(a.endDate||'9999').localeCompare(b.endDate||'9999'));
   const unpaidKRW=unpaidInv.filter(x=>x.currency!=='USD').reduce((s,x)=>s+x.amount,0);
@@ -2438,7 +2478,7 @@ function CashForecast({orders}){
   const events=[];
   (orders||[]).forEach(o=>{
     if(o.currency==='USD') return;
-    (o.payments||[]).forEach(p=>{ if(p.expectedDate&&!p.receivedDate&&(p.amount||0)>0) events.push({date:p.expectedDate,kind:'in',amount:p.amount||0,name:o.clientName,type:p.type,orderNo:o.orderNo}); });
+    (o.payments||[]).forEach(p=>{ if(p.expectedDate&&!p.receivedDate&&(p.amount||0)>0) events.push({date:p.expectedDate,kind:'in',amount:p.amount||0,name:shortName(o.clientName),type:p.type,orderNo:o.orderNo}); });
     (o.subcontractors||[]).forEach(sub=>{ (sub.payments||[]).forEach(p=>{ if(p.expectedPayDate&&!p.paidDate&&(p.amount||0)>0) events.push({date:p.expectedPayDate,kind:'out',amount:p.amount||0,name:sub.name,type:p.type,orderNo:o.orderNo}); }); });
   });
   events.sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0);
@@ -2639,7 +2679,7 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
           E("option",{value:"vendor"},"협력업체 계약"),E("option",{value:"client"},"고객사 계약")),
         E("select",{className:"inp",style:{width:190},value:selOrderId,onChange:e=>{setSelOrderId(e.target.value);setSelSubId("");}},
           E("option",{value:""},"-- 수주 선택 --"),
-          ...(orders||[]).map(o=>E("option",{key:o.id,value:o.id},(o.orderNo||"")+" "+o.clientName))),
+          ...(orders||[]).map(o=>E("option",{key:o.id,value:o.id},(o.orderNo||"")+" "+shortName(o.clientName)))),
         c.type==="vendor"&&selOrder&&E("select",{className:"inp",style:{width:160},value:selSubId,onChange:e=>setSelSubId(e.target.value)},
           E("option",{value:""},"-- 협력업체 --"),
           ...((selOrder.subcontractors)||[]).map(s=>E("option",{key:s.id,value:s.id},s.name))),
@@ -2852,7 +2892,7 @@ function App(){
     ),
     E("div",{className:"main"},
       tab==="dashboard"&&E(Dashboard,{orders,saveOrders:saveO,quotes,goQuote}),
-      tab==="clients"&&E(ClientList,{clients,saveClients:saveCl,orders,saveOrders:saveO}),
+      tab==="clients"&&E(ClientList,{clients,saveClients:saveCl,orders,saveOrders:saveO,quotes,saveQuotes,statements,saveStatements}),
       tab==="quotes"&&E(QuoteList,{quotes,saveQuotes,orders,saveOrders:saveO,clients,saveClients:saveCl,managers:mgrs,goOrder,focusQuoteId:focus&&focus.quoteId}),
       tab==="orders"&&E(OrderList,{orders,saveOrders:saveO,managers:mgrs,clients,focusOrderId:focus&&focus.orderId,statements,saveStatements,saveClients:saveCl}),
       tab==="contracts"&&E(ContractList,{contracts,orders,vendors,clients,saveContracts,saveVendors,saveClients:saveCl}),
