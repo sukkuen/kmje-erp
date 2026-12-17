@@ -77,6 +77,8 @@ tbody tr:last-child td{border-bottom:none;}
 .cd-cover .cd-clause{padding-left:20px;}
 .cd-clause-t{font-weight:700;}
 .cd-cover{transform-origin:top center;}
+.cd-num{font-weight:700;font-variant-numeric:tabular-nums;}   /* 숫자 금액: 굵게 */
+.cd-prt{display:none;}   /* 인쇄 때만 보이는 글자 (같은 내용의 입력칸 .cd-scr 대신 찍힌다) */
 .contract-doc input[type=date].cd-field{width:108px;}
 @media print{ .contract-doc input[type=date].cd-field{width:88px;} .contract-doc input[type=date].cd-field::-webkit-calendar-picker-indicator{display:none;} }
 @media print{
@@ -90,7 +92,12 @@ tbody tr:last-child td{border-bottom:none;}
   .contract-doc{width:100% !important;max-width:none !important;padding:0 !important;margin:0 !important;}
   .cd-cover-wrap{overflow:hidden;page-break-after:always;break-after:page;}
   .cd-field{border-bottom:none !important;background:transparent !important;color:#000 !important;}
+  /* 길이에 맞춰 늘어나는 칸은 인쇄 때 입력칸을 숨기고 글자로 찍는다. 입력칸 너비는 화면 글꼴로 재는데 인쇄 글꼴 폭이 조금 달라 끝 글자가 잘렸다. */
+  .cd-scr{display:none !important;}
+  .cd-prt{display:inline-block !important;padding:1px 4px;vertical-align:baseline;}
   .cd-ta{border:none !important;background:transparent !important;padding:0 !important;color:#000 !important;}
+  /* 비워 둔 칸의 안내 문구("(선택) 특약·기타 조건" 등)는 인쇄하지 않는다 */
+  .cd-ta:placeholder-shown,.cd-field:placeholder-shown{visibility:hidden !important;}
   .cd-clause{page-break-inside:avoid;}
   @page{size:A4;margin:14mm;}
 }
@@ -261,6 +268,10 @@ const _hanNum = n => {
   return res;
 };
 const amountKor = n => '일금 '+_hanNum(n)+'원정';
+// 계약서의 대표자 이름 표기: 한글 이름(2~5자)은 한 글자씩 띄운다 ('최남철' → '최 남 철'). 그 밖의 이름은 적은 그대로 둔다.
+const _isKorName = t => /^[가-힣]{2,5}$/.test(t);
+const spaceName = s => { const t=String(s||'').replace(/\s+/g,''); return _isKorName(t)?t.split('').join(' '):String(s||'').trim(); };
+const unspaceName = s => { const t=String(s||'').replace(/\s+/g,''); return _isKorName(t)?t:String(s||'').trim(); };   // 명부에 넣을 때는 붙여서
 // 계약 종류별 지체상금 분자 (계약금액의 1000분의 N)
 const DELAY_RATE = { client:1, vendor:3 };
 // 조항 기본값 (종류·하자보증기간 반영, 발주자/수주자 라벨 공용)
@@ -2595,7 +2606,9 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
     defectMonths:12,etc:"",
     clauses:defaultClauses(type||"vendor",12)
   });
-  const [c,setC]=useState(()=> (contract&&contract.clauses)?contract:blank(contract&&contract.type||"vendor"));
+  // 대표자 이름은 한 글자씩 띄운 표기로 맞춘다 (불러올 때·자동채움·저장 때)
+  const normCeo=x=>({...x,orderer:{...x.orderer,ceo:spaceName(x.orderer&&x.orderer.ceo)},supplier:{...x.supplier,ceo:spaceName(x.supplier&&x.supplier.ceo)}});
+  const [c,setC]=useState(()=> normCeo((contract&&contract.clauses)?contract:blank(contract&&contract.type||"vendor")));
   const set=patch=>setC(x=>({...x,...patch}));
   const setParty=(side,k,v)=>setC(x=>({...x,[side]:{...x[side],[k]:v}}));
   const setPay=(i,k,v)=>setC(x=>({...x,pays:x.pays.map((p,j)=>j===i?{...p,[k]:v}:p)}));
@@ -2608,7 +2621,7 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
     bonds:{perf:{...x.bonds.perf,amount:Math.round(amt*(Number(x.bonds.perf.pct)||0)/100)},advance:{...x.bonds.advance,amount:Math.round(amt*(Number(x.bonds.advance.pct)||0)/100)},defect:{...x.bonds.defect,amount:Math.round(amt*(Number(x.bonds.defect.pct)||0)/100)}}
   });
   const setAmount=v=>setC(x=>{const amt=Number(v)||0;return {...x,amount:amt,...recalc(amt,x)};});
-  const changeType=type=>setC(x=>({...x,type,
+  const changeType=type=>setC(x=>normCeo({...x,type,
     orderer: type==="client"?{name:"",bizNo:"",ceo:"",address:""}:{...KMJE_INFO},
     supplier: type==="client"?{...KMJE_INFO}:{name:"",bizNo:"",ceo:"",address:""},
     payPrinciple: type==="vendor"?(x.payPrinciple||"모든 대금은 원청으로부터 지급 받은 후 지급을 원칙으로 한다."):"",
@@ -2636,9 +2649,9 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
       supplier={...KMJE_INFO};
     }
     if(!pays.length)pays=c.pays;
-    setC(x=>{const nx={...x,orderId:o.id,orderNo:o.orderNo,title,amount:amt,pays,startDate:o.startDate||"",endDate:o.endDate||"",orderer,supplier};return {...nx,bonds:recalc(amt,nx).bonds};});
+    setC(x=>{const nx=normCeo({...x,orderId:o.id,orderNo:o.orderNo,title,amount:amt,pays,startDate:o.startDate||"",endDate:o.endDate||"",orderer,supplier});return {...nx,bonds:recalc(amt,nx).bonds};});
   };
-  const doSave=()=>{const rec={...c};if(!rec.id)rec.id=uid();if(!rec.contractNo)rec.contractNo=makeContractNo(contracts,rec.date);setC(rec);onSave(rec);setSaved(true);setTimeout(()=>setSaved(false),2000);};
+  const doSave=()=>{const rec=normCeo({...c});if(!rec.id)rec.id=uid();if(!rec.contractNo)rec.contractNo=makeContractNo(contracts,rec.date);setC(rec);onSave(rec);setSaved(true);setTimeout(()=>setSaved(false),2000);};
   // 인쇄 시 갑지(앞장)를 1페이지에 맞게 자동 축소
   useEffect(()=>{
     const regrow=()=>document.querySelectorAll(".contract-doc .cd-ta").forEach(t=>{t.style.height="auto";t.style.height=t.scrollHeight+"px";});
@@ -2662,13 +2675,21 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
   },[]);
   const fld=(val,on,style)=>E("input",{className:"cd-field",value:val||"",onChange:e=>on(e.target.value),style});
   const sizeInput=el=>{if(el){el.style.width="2px";el.style.width=(el.scrollWidth+4)+"px";}};
-  const nameFld=(val,on,extra)=>E("input",{className:"cd-field",value:val||"",ref:sizeInput,onChange:e=>{on(e.target.value);sizeInput(e.target);},style:{textAlign:"center",minWidth:"70px",...(extra||{})}});
+  // 길이에 맞춰 늘어나는 칸: 화면에서는 입력칸(.cd-scr), 인쇄에서는 같은 글자(.cd-prt)
+  const autoFld=(val,on,st,o)=>{o=o||{};return E(Fragment,null,
+    E("input",{className:"cd-field cd-scr",type:"text",inputMode:o.inputMode,value:val||"",ref:sizeInput,onChange:e=>{on(e.target.value);sizeInput(e.target);},style:st}),
+    E("span",{className:"cd-prt",style:{...st,...(o.prt||{})}},val||""));};
+  const nameFld=(val,on,extra)=>autoFld(val,on,{textAlign:"center",minWidth:"70px",...(extra||{})});
+  // 대표자 이름: 칸을 벗어나면 한 글자씩 띄운 표기로 맞춘다. 인쇄에는 항상 띄운 표기로 찍힌다.
+  const ceoFld=side=>E(Fragment,null,
+    E("input",{className:"cd-field cd-scr",value:c[side].ceo||"",onChange:e=>setParty(side,"ceo",e.target.value),onBlur:e=>setParty(side,"ceo",spaceName(e.target.value)),style:{width:120}}),
+    E("span",{className:"cd-prt",style:{minWidth:120}},spaceName(c[side].ceo)));
   // 계약내용 라벨: 고정폭 + 균등분할(콜론 정렬)
   const lblCell=t=>E("span",{style:{display:"inline-block",width:96,flexShrink:0,whiteSpace:"nowrap"}},"▶ ",E("span",{style:{display:"inline-block",width:66,textAlignLast:"justify"}},t),E("span",null," : "));
   const infoRow=(label,content)=>E("div",{className:"cd-clause",style:{display:"flex",alignItems:"flex-start"}},lblCell(label),E("div",{style:{flex:1,minWidth:0}},content));
   const bondRow=(key,label)=>{const b=c.bonds[key];return E("div",{className:"cd-clause"},
     E("span",null,"▶ "+label+" : "),
-    E("span",{className:"mono"},"₩"+fmt(b.amount)),E("span",null," ( 계약금액의 "),
+    E("span",{className:"cd-num"},"₩"+fmt(b.amount)),E("span",null," ( 계약금액의 "),
     E("input",{className:"cd-field",type:"number",value:b.pct,onChange:e=>setBond(key,"pct",Number(e.target.value)),onBlur:()=>setC(x=>({...x,...recalc(x.amount,x)})),style:{width:46,textAlign:"right"}}),
     E("span",null," % )"));};
   return E("div",{className:"modal-bg",style:{padding:"16px"}},
@@ -2701,7 +2722,7 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
           E("div",{className:"cd-sec"},"1. 계약 내용"),
           infoRow("품 명",E("textarea",{className:"cd-ta",ref:taRef,value:c.title,onChange:e=>{set({title:e.target.value});taRef(e.target);},rows:1,style:{width:"100%",background:"#fff8c5"},title:"작성 시 확인용 강조 (인쇄에는 색이 나오지 않습니다)"})),
           infoRow("규 격",fld(c.spec,v=>set({spec:v}),{width:"92%"})),
-          infoRow("계 약 금 액",E("span",null,E("b",null,amountKor(c.amount)),"  (₩",E("input",{className:"cd-field mono",type:"text",inputMode:"numeric",value:fmt(c.amount),ref:sizeInput,onChange:e=>{setAmount(e.target.value.replace(/[^0-9]/g,""));sizeInput(e.target);},style:{textAlign:"right",minWidth:"40px"}}),")  ",c.vatSeparate?"V.A.T 별도":"")),
+          infoRow("계 약 금 액",E("span",null,E("b",null,amountKor(c.amount)),"  ",E("span",{className:"cd-num",style:{whiteSpace:"nowrap"}},"(₩",autoFld(fmt(c.amount),v=>setAmount(v.replace(/[^0-9]/g,"")),{textAlign:"right",minWidth:"40px",fontWeight:700},{inputMode:"numeric",prt:{padding:"1px 0",minWidth:0}}),")"),"  ",c.vatSeparate?"V.A.T 별도":"")),
           infoRow("계 약 기 간",E("span",null,E("input",{className:"cd-field",type:"date",value:c.startDate,onChange:e=>set({startDate:e.target.value})})," ~ ",E("input",{className:"cd-field",type:"date",value:c.endDate,onChange:e=>set({endDate:e.target.value})}))),
           infoRow("납 품 장 소",fld(c.deliveryPlace,v=>set({deliveryPlace:v}),{width:"80%"})),
           E("div",{className:"cd-sec"},"2. 대금 지급 방법 (V.A.T 별도)"),
@@ -2709,7 +2730,7 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
           ...c.pays.map((p,i)=>E("div",{className:"cd-clause",key:"p"+i,style:{display:"flex",gap:6,alignItems:"flex-start",flexWrap:"wrap"}},
             E("span",null,"▶ "),E("input",{className:"cd-field",value:p.label,onChange:e=>setPay(i,"label",e.target.value),style:{width:64}}),
             E("input",{className:"cd-field",type:"number",step:"0.01",value:p.pct,onChange:e=>setPay(i,"pct",Number(e.target.value)),style:{width:60,textAlign:"right"}}),E("span",null,"% "),
-            E("span",{className:"mono"},"₩"+fmt(p.amount)),E("span",null," - "),
+            E("span",{className:"cd-num"},"₩"+fmt(p.amount)),E("span",null," - "),
             E("textarea",{className:"cd-ta",ref:taRef,value:p.cond,onChange:e=>{setPay(i,"cond",e.target.value);taRef(e.target);},rows:1,style:{flex:1,minWidth:200}}))),
           E("div",{className:"cd-sec"},"3. 계약이행증권"),bondRow("perf","계약 시 계약이행증권 제출"),
           E("div",{className:"cd-sec"},"4. 선급금보증증권"),bondRow("advance","계약 시 선급금보증증권 제출"),
@@ -2722,7 +2743,7 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
           ...["orderer","supplier"].map(side=>E("div",{key:side,style:{marginBottom:14}},
             E("div",null,'"'+(side==="orderer"?"발주자":"수주자")+'"  ',nameFld(c[side].name,v=>setParty(side,"name",v),{textAlign:"left"})),
             E("div",{style:{paddingLeft:52}},fld(c[side].address,v=>setParty(side,"address",v),{width:"80%"})),
-            E("div",{style:{paddingLeft:52}},"대표이사  ",fld(c[side].ceo,v=>setParty(side,"ceo",v),{width:120}),"  (인)")))
+            E("div",{style:{paddingLeft:52}},"대표이사  ",ceoFld(side),"  (인)")))
           )),
           E("div",{className:"cd-clauses"},
           ...c.clauses.map((cl,i)=>E("div",{className:"cd-clause",key:"c"+i},
@@ -2744,8 +2765,8 @@ function ContractList({contracts,orders,vendors,clients,saveContracts,saveVendor
   const list=(contracts||[]).filter(c=>!srch||[(c.supplier&&c.supplier.name),(c.orderer&&c.orderer.name),c.title,c.contractNo].some(v=>(v||"").includes(srch))).sort((a,b)=>(b.date||"").localeCompare(a.date||"")||(b.contractNo||"").localeCompare(a.contractNo||""));
   const saveOne=rec=>{const ex=(contracts||[]).find(x=>x.id===rec.id);if(ex)saveContracts(contracts.map(x=>x.id===rec.id?rec:x));else saveContracts([...(contracts||[]),rec]);
     // 계약서 저장 시 상대방을 명부에 자동 등록 (이름 기준 중복 방지)
-    if(rec.type==="vendor"){const s=rec.supplier||{},nm=(s.name||"").trim();if(nm&&!(vendors||[]).some(v=>(v.name||"").trim()===nm))saveVendors([...(vendors||[]),{id:uid(),name:nm,bizNo:s.bizNo||"",ceo:s.ceo||"",address:s.address||""}]);}
-    else if(rec.type==="client"){const o=rec.orderer||{},nm=(o.name||"").trim();if(nm&&saveClients&&!(clients||[]).some(c=>(c.name||"").trim()===nm))saveClients([...(clients||[]),{id:uid(),name:nm,bizNo:o.bizNo||"",ceo:o.ceo||"",address:o.address||""}]);}};
+    if(rec.type==="vendor"){const s=rec.supplier||{},nm=(s.name||"").trim();if(nm&&!(vendors||[]).some(v=>(v.name||"").trim()===nm))saveVendors([...(vendors||[]),{id:uid(),name:nm,bizNo:s.bizNo||"",ceo:unspaceName(s.ceo),address:s.address||""}]);}
+    else if(rec.type==="client"){const o=rec.orderer||{},nm=(o.name||"").trim();if(nm&&saveClients&&!(clients||[]).some(c=>(c.name||"").trim()===nm))saveClients([...(clients||[]),{id:uid(),name:nm,bizNo:o.bizNo||"",ceo:unspaceName(o.ceo),address:o.address||""}]);}};
   const del=id=>{if(window.confirm("이 계약서를 삭제하시겠습니까?"))saveContracts((contracts||[]).filter(x=>x.id!==id));};
   const dup=rec=>setEditing({...rec,id:"",contractNo:"",date:today,status:"작성중"});
   const toggleStatus=c=>saveContracts((contracts||[]).map(x=>x.id===c.id?{...x,status:(x.status==="완료"?"작성중":"완료")}:x));
