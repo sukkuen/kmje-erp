@@ -78,6 +78,8 @@ tbody tr:last-child td{border-bottom:none;}
 .cd-clause-t{font-weight:700;}
 .cd-cover{transform-origin:top center;}
 .cd-num{font-weight:700;font-variant-numeric:tabular-nums;}   /* 숫자 금액: 굵게 */
+.cd-etc{font-weight:700;}   /* 기타 조건(특약): 굵게 */
+.cd-etc::placeholder{font-weight:400;}
 .cd-prt{display:none;}   /* 인쇄 때만 보이는 글자 (같은 내용의 입력칸 .cd-scr 대신 찍힌다) */
 .contract-doc input[type=date].cd-field{width:108px;}
 @media print{ .contract-doc input[type=date].cd-field{width:88px;} .contract-doc input[type=date].cd-field::-webkit-calendar-picker-indicator{display:none;} }
@@ -312,7 +314,18 @@ const qRevs = q => (q&&q.revisions)||[];
 const qAmount = q => { const r=qRevs(q); return r.length?(r[r.length-1].amount||0):0; };   // 마지막 차수 = 현재 견적금액
 const qLastDate = q => { const r=qRevs(q); return (r.length&&r[r.length-1].date)||q.submitDate||''; };
 const qYear = q => q.submitDate?.slice(0,4)||'미정';
-const dayDiff = (a,b) => { if(!a||!b)return null; const d=(new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/86400000; return isNaN(d)?null:Math.round(d); };
+// 견적을 등록·수정한 시각. 보낸메일함을 보며 입력하다 멈춘 곳을 다시 찾는 용도라, 견적 창에서 저장한 것만 찍는다 (수주 전환·연결은 제외).
+const qStamp = q => (q&&(q.updatedAt||q.createdAt))||'';
+const stampDay = iso => { const d=iso?new Date(iso):null; return d&&!isNaN(d)?_ymd(d):''; };
+// mode: 'short' 12-18 (올해가 아니면 25-12-18) · 'plain' 2026-12-18 14:32 · 기본 2026-12-18 (금) 14:32
+const fmtStamp = (iso,mode) => {
+  const ymd=stampDay(iso); if(!ymd)return '';
+  if(mode==='short')return ymd.slice(0,4)===today.slice(0,4)?ymd.slice(5):ymd.slice(2);
+  const d=new Date(iso), hm=String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+  return mode==='plain'?ymd+' '+hm:ymd+' ('+'일월화수목금토'[d.getDay()]+') '+hm;
+};
+const lastQuote = quotes => (quotes||[]).reduce((m,q)=>qStamp(q)&&(!m||qStamp(q)>qStamp(m))?q:m,null);
+const dayDiff =(a,b) => { if(!a||!b)return null; const d=(new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/86400000; return isNaN(d)?null:Math.round(d); };
 // 후속 관리 필요 여부: 제출 상태에서 유효기간 7일 이내·경과, 또는 마지막 제출 후 14일 경과
 const qFollow = q => {
   if(q.status!=='제출')return null;
@@ -1665,7 +1678,8 @@ function QuoteDetail({quote,order}){
     E('div',{style:{display:'flex',flexWrap:'wrap',gap:18,fontSize:12,color:'#64748b'}},
       q.validUntil&&E('span',null,'유효기간 ',strong(q.validUntil)),
       q.status==='수주'&&E('span',null,'수주 전환 ',strong(q.decidedDate||'—'),order?' · 수주번호 ':' · 연결된 수주가 수주현황에 없습니다',order&&strong(order.orderNo||'(번호없음)')),
-      q.status==='실주'&&E('span',null,'실주 ',strong(q.decidedDate||'—'),' · 사유 ',strong(q.lostReason||'미입력'),q.lostNote?' · '+q.lostNote:'')
+      q.status==='실주'&&E('span',null,'실주 ',strong(q.decidedDate||'—'),' · 사유 ',strong(q.lostReason||'미입력'),q.lostNote?' · '+q.lostNote:''),
+      qStamp(q)&&E('span',null,'업데이트 ',strong(fmtStamp(qStamp(q))),q.createdAt&&q.createdAt!==q.updatedAt?' · 최초 등록 '+fmtStamp(q.createdAt):'')
     ),
     q.note&&E('div',{style:{fontSize:12,color:'#475569',marginTop:8,whiteSpace:'pre-wrap'}},'비고: '+q.note)
   );
@@ -1764,7 +1778,27 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
   const thS=(extra={})=>({cursor:'pointer',userSelect:'none',whiteSpace:'nowrap',...extra});
   const orderOf=q=>q.orderId?orders.find(o=>o.id===q.orderId):null;
 
-  if(!year) return E(YearSelect,{orders:quotes,onSelect:yr=>{setYear(yr);setExp({});setSrch('');setMgr('all');setStatus('all');},title:'견적현황 — 연도 선택',yearOf:qYear,amountOf:qAmount});
+  // 최근 업데이트: 마지막으로 등록·수정한 견적과 그 시각 (연도와 상관없이 전체에서 찾는다)
+  const lastQ=lastQuote(quotes);
+  const lastDay=lastQ?stampDay(qStamp(lastQ)):'';
+  const lastDayCnt=lastDay?quotes.filter(q=>stampDay(qStamp(q))===lastDay).length:0;
+  const showQuote=q=>{
+    setYear(qYear(q));setSrch('');setMgr('all');setStatus('all');setExp(e=>({...e,[q.id]:true}));
+    setTimeout(()=>{const el=document.getElementById('quote-'+q.id);if(el)el.scrollIntoView({block:'center'});},80);
+  };
+  const updBar=lastQ&&E('div',{style:{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap',background:'#f8fafc',border:'1px solid #e2e8f0',borderRadius:8,padding:'8px 14px',marginBottom:12,fontSize:12,color:'#475569'}},
+    E('span',{style:{fontWeight:700,color:'#1e293b'}},'🕒 최근 업데이트'),
+    E('span',{style:{fontWeight:700,color:'#1e40af'}},fmtStamp(qStamp(lastQ))),
+    E('span',{style:{color:'#cbd5e1'}},'|'),
+    E('span',null,'마지막 견적 ',E('strong',{className:'mono',style:{color:'#1e40af'}},lastQ.quoteNo),' ',E('strong',{style:{color:'#1e293b'}},shortName(lastQ.clientName)),lastQ.description?' / '+lastQ.description:''),
+    // 금액을 바꿔 다시 보낸 견적이면 마지막 차수의 날짜 = 보낸메일함에서 찾을 메일 날짜
+    E('span',null,(qRevs(lastQ).length>1?qRevs(lastQ).length+'차 제출일 ':'제출일 '),E('strong',{style:{color:'#1e293b'}},qLastDate(lastQ)||'—')),
+    E('span',{className:'badge '+(lastQ.createdAt&&lastQ.createdAt===lastQ.updatedAt?'b-blue':'b-gray')},lastQ.createdAt&&lastQ.createdAt===lastQ.updatedAt?'신규 등록':'수정'),
+    lastDayCnt>1&&E('span',{style:{color:'#94a3b8'}},'이날 '+lastDayCnt+'건 업데이트'),
+    E('button',{className:'btn sm',style:{marginLeft:'auto',background:'#fff'},onClick:()=>showQuote(lastQ)},'이 견적 보기')
+  );
+
+  if(!year) return E(Fragment,null,updBar,E(YearSelect,{orders:quotes,onSelect:yr=>{setYear(yr);setExp({});setSrch('');setMgr('all');setStatus('all');},title:'견적현황 — 연도 선택',yearOf:qYear,amountOf:qAmount}));
 
   const yearQuotes=quotes.filter(q=>qYear(q)===year);
   const filtered=yearQuotes.filter(q=>{
@@ -1779,6 +1813,7 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
     else if(sortKey==='manager'){va=a.manager||'';vb=b.manager||'';}
     else if(sortKey==='amount'){va=qAmount(a);vb=qAmount(b);}
     else if(sortKey==='status'){const OD={'제출':0,'보류':1,'수주':2,'실주':3};va=OD[a.status]??9;vb=OD[b.status]??9;}
+    else if(sortKey==='upd'){va=qStamp(a);vb=qStamp(b);}
     else{va=quoteSeq(a);vb=quoteSeq(b);}
     if(typeof va==='string')return sortDir==='asc'?va.localeCompare(vb):vb.localeCompare(va);
     return sortDir==='asc'?va-vb:vb-va;
@@ -1791,7 +1826,11 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
     if(rec.status==='제출'||rec.status==='보류')rec.decidedDate='';
     if(rec.status==='실주'&&!rec.decidedDate)rec.decidedDate=today;
     if(rec.status!=='수주'){delete rec.orderId;delete rec.orderNo;}
+    const now=new Date().toISOString();
     if(old){
+      // 내용이 실제로 바뀐 때만 업데이트 시각을 새로 찍는다 (열어 보기만 하고 저장을 누른 경우 제외)
+      const body=x=>JSON.stringify({...x,updatedAt:''});
+      if(body(old)!==body(rec))rec.updatedAt=now;
       saveQuotes(quotes.map(x=>x.id===rec.id?rec:x));
       // 연결된 수주 쪽 표시도 맞춘다: 연결 해제 시 제거, 견적번호가 바뀌면 갱신
       if(old.orderId&&orders.some(o=>o.id===old.orderId&&o.quoteId===old.id)){
@@ -1799,7 +1838,7 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
         else if(old.quoteNo!==rec.quoteNo)saveOrders(orders.map(o=>o.id===old.orderId?{...o,quoteNo:rec.quoteNo}:o));
       }
     } else {
-      rec.id=uid();
+      rec.id=uid();rec.createdAt=now;rec.updatedAt=now;
       saveQuotes([...quotes,rec]);
     }
     setModal(null);
@@ -1852,11 +1891,12 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
           '담당':q.manager||'','통화':q.currency||'KRW','최초 견적금액':revs.length?(revs[0].amount||0):0,'현재 견적금액':qAmount(q),'차수':revs.length,
           '유효기간':q.validUntil||'','상태':q.status||'','결정일':q.decidedDate||'','실주 사유':[q.lostReason,q.lostNote].filter(Boolean).join(' / '),
           '수주번호':q.status==='수주'?(lo?(lo.orderNo||''):(q.orderNo||'')):'',
-          '고객사 담당자':q.contactName||'','담당자 연락처':q.contactPhone||'','담당자 메일':q.contactEmail||'','비고':q.note||''
+          '고객사 담당자':q.contactName||'','담당자 연락처':q.contactPhone||'','담당자 메일':q.contactEmail||'','비고':q.note||'',
+          '업데이트':fmtStamp(qStamp(q),'plain')
         };
       });
       const ws=XLSX.utils.json_to_sheet(rows);
-      ws['!cols']=[{wch:5},{wch:10},{wch:12},{wch:18},{wch:32},{wch:8},{wch:6},{wch:16},{wch:16},{wch:6},{wch:12},{wch:8},{wch:12},{wch:24},{wch:12},{wch:14},{wch:16},{wch:26},{wch:20}];
+      ws['!cols']=[{wch:5},{wch:10},{wch:12},{wch:18},{wch:32},{wch:8},{wch:6},{wch:16},{wch:16},{wch:6},{wch:12},{wch:8},{wch:12},{wch:24},{wch:12},{wch:14},{wch:16},{wch:26},{wch:20},{wch:17}];
       const wb=XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb,ws,year+'년 견적현황');
       XLSX.writeFile(wb,'견적현황_'+year+'_'+today.replace(/-/g,'')+'.xlsx');
@@ -1893,6 +1933,7 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
         E('span',{style:{fontSize:12,color:'#64748b'}},yearQuotes.length+'건 / '+abbr(totKRW)+'원'+(totUSD>0?' · $'+Number(totUSD).toLocaleString('en-US'):'')),
         E('span',{style:{fontSize:12,color:'#64748b'}},'수주 '+won+'건 · 실주 '+lost+'건 · 수주율 '+(rate===null?'—':rate+'%'))
       ),
+      updBar,
       notice&&E('div',{style:{display:'flex',alignItems:'center',gap:10,background:'#f0fdf4',border:'1px solid #bbf7d0',color:'#166534',borderRadius:8,padding:'9px 14px',marginBottom:12,fontSize:12}},
         E('span',null,'✓ '+notice.text),
         goOrder&&E('button',{className:'btn sm',style:{background:'#fff'},onClick:()=>goOrder(notice.orderId)},'수주현황에서 보기'),
@@ -1930,12 +1971,13 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
               E('th',{style:thS(),onClick:()=>handleSort('status')},'상태'+sortIcon('status')),
               E('th',null,'경과'),
               E('th',null,'수주번호'),
+              E('th',{style:thS(),title:'견적을 등록·수정한 날',onClick:()=>handleSort('upd')},'업데이트'+sortIcon('upd')),
               E('th',null)
             )),
             E('tbody',null,
-              filtered.length===0&&E('tr',null,E('td',{colSpan:12,style:{textAlign:'center',color:'#94a3b8',padding:'28px 12px'}},yearQuotes.length?'조건에 맞는 견적이 없습니다.':'등록된 견적이 없습니다. 오른쪽 위 "+ 견적 추가"로 시작하세요.')),
+              filtered.length===0&&E('tr',null,E('td',{colSpan:13,style:{textAlign:'center',color:'#94a3b8',padding:'28px 12px'}},yearQuotes.length?'조건에 맞는 견적이 없습니다.':'등록된 견적이 없습니다. 오른쪽 위 "+ 견적 추가"로 시작하세요.')),
               ...filtered.map((q,idx)=>{
-                const lo=orderOf(q);const revN=qRevs(q).length;const amt=qAmount(q);
+                const lo=orderOf(q);const revN=qRevs(q).length;const amt=qAmount(q);const st=qStamp(q);
                 return E(Fragment,{key:q.id},
                   E('tr',{id:'quote-'+q.id,style:{cursor:'pointer'},onClick:()=>toggle(q.id)},
                     E('td',{style:{textAlign:'center',padding:'8px 4px',color:'#94a3b8',fontSize:11}},exp[q.id]?'▼':'▶'),
@@ -1959,6 +2001,10 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
                       :lo?E('span',{role:'link',onClick:()=>goOrder&&goOrder(lo.id),style:{color:'#1e40af',fontWeight:600,textDecoration:'underline',cursor:'pointer'},title:'수주현황에서 보기'},lo.orderNo||'(번호없음)')
                       :E('span',{style:{color:'#dc2626',fontFamily:'inherit'},title:'연결된 수주가 수주현황에서 삭제되었습니다. 수정 창에서 연결을 해제할 수 있습니다.'},'수주 삭제됨')
                     ),
+                    // 마지막으로 업데이트한 날에 입력한 견적은 파란 굵은 글씨로 구분한다
+                    E('td',{style:{fontSize:11,whiteSpace:'nowrap',...(st&&stampDay(st)===lastDay?{color:'#1e40af',fontWeight:700}:{color:'#64748b'})},
+                        title:st?[q.createdAt&&'등록 '+fmtStamp(q.createdAt),q.updatedAt&&q.updatedAt!==q.createdAt&&'수정 '+fmtStamp(q.updatedAt)].filter(Boolean).join(' · '):'업데이트 기록 없음 (이 기능이 생기기 전에 입력한 견적)'},
+                      st?fmtStamp(st,'short'):E('span',{style:{color:'#cbd5e1'}},'—')),
                     E('td',{onClick:e=>e.stopPropagation(),style:{padding:'4px 6px'}},
                       E('div',{style:{display:'flex',gap:4,justifyContent:'flex-end'}},
                         q.status!=='수주'&&E('button',{className:'btn sm',style:{color:'#166534',borderColor:'#bbf7d0',background:'#f0fdf4'},onClick:()=>setConv({q,step:'choose'})},'수주 전환'),
@@ -1967,7 +2013,7 @@ function QuoteList({quotes,saveQuotes,orders,saveOrders,clients,saveClients,mana
                       )
                     )
                   ),
-                  exp[q.id]&&E('tr',null,E('td',{colSpan:12,style:{padding:0}},E(QuoteDetail,{quote:q,order:lo})))
+                  exp[q.id]&&E('tr',null,E('td',{colSpan:13,style:{padding:0}},E(QuoteDetail,{quote:q,order:lo})))
                 );
               })
             )
@@ -2737,7 +2783,8 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
           E("div",{className:"cd-sec"},"5. 하자이행증권"),bondRow("defect","계약 시 하자이행증권 제출"),
           E("div",{className:"cd-clause"},"▶ 하자보증기간 : ",E("input",{className:"cd-field",type:"number",value:c.defectMonths,onChange:e=>set({defectMonths:Number(e.target.value)}),style:{width:50,textAlign:"right"}})," 개월"),
           E("div",{className:"cd-sec"},"6. 기타 조건"),
-          E("textarea",{className:"cd-ta",ref:taRef,value:c.etc,onChange:e=>{set({etc:e.target.value});taRef(e.target);},rows:1,placeholder:"(선택) 특약·기타 조건"}),
+          // 특약이라 굵게 찍는다. 굵은 글씨가 "6. 기타 조건" 같은 항목 제목과 섞여 보이지 않게 다른 항목 내용처럼 들여 쓴다.
+          E("div",{className:"cd-clause"},E("textarea",{className:"cd-ta cd-etc",ref:taRef,value:c.etc,onChange:e=>{set({etc:e.target.value});taRef(e.target);},rows:1,placeholder:"(선택) 특약·기타 조건"})),
           E("div",{style:{textAlign:"center",margin:"22px 0 6px"}},"위와 같이 계약을 체결하고 계약서 2통을 작성, 쌍방이 날인 후 각각 1통씩 보관한다."),
           E("div",{style:{textAlign:"center",margin:"8px 0 20px"}},fld(c.date,v=>set({date:v}),{width:130,textAlign:"center"})),
           ...["orderer","supplier"].map(side=>E("div",{key:side,style:{marginBottom:14}},
