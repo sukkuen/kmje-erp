@@ -2899,7 +2899,7 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
           E("div",{className:"cd-grid cd-g35"},
           E("div",{className:"cd-sec cd-full"},"3. 계약이행증권"),bondRow("perf","계약 시 계약이행증권 제출"),
           E("div",{className:"cd-sec cd-full"},"4. 선급금보증증권"),bondRow("advance","계약 시 선급금보증증권 제출"),
-          E("div",{className:"cd-sec cd-full"},"5. 하자이행증권"),bondRow("defect","계약 시 하자이행증권 제출"),
+          E("div",{className:"cd-sec cd-full"},"5. 하자이행증권"),bondRow("defect","완료 후 하자이행증권 제출"),
           E("div",{className:"cd-row"},bullet(),E("span",{className:"cd-lbl"},"하자보증기간"),colon(),
             E("span",{className:"cd-amt"},
               E("span",{className:"cd-scr"},E("input",{className:"cd-field",type:"number",value:c.defectMonths,onChange:e=>set({defectMonths:Number(e.target.value)}),style:{width:50,textAlign:"right"}})," 개월"),
