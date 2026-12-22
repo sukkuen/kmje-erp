@@ -78,6 +78,7 @@ tbody tr:last-child td{border-bottom:none;}
 .cd-clause-t{font-weight:700;}
 .cd-cover{transform-origin:top center;}
 .cd-num{font-weight:700;font-variant-numeric:tabular-nums;}   /* 숫자 금액: 굵게 */
+.contract-doc.cd-fit .no-print{display:none !important;}   /* 인쇄 맞춤 계산 때 화면 전용 줄 제외 */
 .cd-etc{font-weight:700;}   /* 기타 조건(특약): 굵게 */
 .cd-etc::placeholder{font-weight:400;}
 .cd-prt{display:none;}   /* 인쇄 때만 보이는 글자 (같은 내용의 입력칸 .cd-scr 대신 찍힌다) */
@@ -2654,7 +2655,13 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
   });
   // 대표자 이름은 한 글자씩 띄운 표기로 맞춘다 (불러올 때·자동채움·저장 때)
   const normCeo=x=>({...x,orderer:{...x.orderer,ceo:spaceName(x.orderer&&x.orderer.ceo)},supplier:{...x.supplier,ceo:spaceName(x.supplier&&x.supplier.ceo)}});
-  const [c,setC]=useState(()=> normCeo((contract&&contract.clauses)?contract:blank(contract&&contract.type||"vendor")));
+  // 금액 고정 표시(fix)가 없는 예전 계약서: 저장된 금액이 %로 계산한 값과 다르면 금액 고정으로 본다 (찍혀 있던 금액을 그대로 지킨다)
+  const normFix=x=>{
+    const f=r=>{r=r||{pct:0,amount:0};return r.fix!==undefined?r:{...r,fix:r.pct===""||r.pct==null||Math.round((Number(x.amount)||0)*(Number(r.pct)||0)/100)!==(Number(r.amount)||0)};};
+    const b=x.bonds||{};
+    return {...x,pays:(x.pays||[]).map(f),bonds:{...b,perf:f(b.perf),advance:f(b.advance),defect:f(b.defect)}};
+  };
+  const [c,setC]=useState(()=> normFix(normCeo((contract&&contract.clauses)?contract:blank(contract&&contract.type||"vendor"))));
   const set=patch=>setC(x=>({...x,...patch}));
   const setParty=(side,k,v)=>setC(x=>({...x,[side]:{...x[side],[k]:v}}));
   const setPay=(i,k,v)=>setC(x=>({...x,pays:x.pays.map((p,j)=>j===i?{...p,[k]:v}:p)}));
@@ -2662,10 +2669,22 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
   const setClause=(i,v)=>setC(x=>({...x,clauses:x.clauses.map((cl,j)=>j===i?{...cl,body:v}:cl)}));
   const taRef=el=>{if(el){el.style.height="auto";el.style.height=el.scrollHeight+"px";}};
   const payCond=t=> t==="계약금"?"계산서 발행 및 계약이행증권 제출 후 15일 이내" : /기성|중도/.test(t)?"공정 진행률 검수 후 세금계산서 발행 후 익월 말" : t==="잔금"?"시운전 완료 후 세금계산서 발행 후 익월 말":"";
+  // ── 지급 금액·증권 금액 규칙 ──
+  // %를 넣은 줄: 금액 = 계약금액 × % (그 줄만 계산). 금액을 직접 고친 줄: "금액 고정(fix)" 이 되어 계약금액이나 다른 칸을 바꿔도 그대로 둔다.
+  // %를 비운 줄도 금액 고정이고, 인쇄에는 %가 빠지고 금액만 찍힌다 (변경 계약처럼 %가 딱 떨어지지 않을 때).
+  const calcAmt=(amt,pct)=>Math.round((Number(amt)||0)*(Number(pct)||0)/100);
+  const noPct=r=>r.pct===""||r.pct==null;
+  const reRow=(amt,r)=>r.fix?r:{...r,amount:calcAmt(amt,r.pct)};
   const recalc=(amt,x)=>({
-    pays:x.pays.map(p=>({...p,amount:Math.round(amt*(Number(p.pct)||0)/100)})),
-    bonds:{perf:{...x.bonds.perf,amount:Math.round(amt*(Number(x.bonds.perf.pct)||0)/100)},advance:{...x.bonds.advance,amount:Math.round(amt*(Number(x.bonds.advance.pct)||0)/100)},defect:{...x.bonds.defect,amount:Math.round(amt*(Number(x.bonds.defect.pct)||0)/100)}}
+    pays:x.pays.map(p=>reRow(amt,p)),
+    bonds:{perf:reRow(amt,x.bonds.perf),advance:reRow(amt,x.bonds.advance),defect:reRow(amt,x.bonds.defect)}
   });
+  const withPct=(amt,r,raw)=>raw===""?{...r,pct:"",fix:true}:{...r,pct:Number(raw),fix:false,amount:calcAmt(amt,raw)};
+  const withAmt=(r,raw)=>({...r,amount:Number(String(raw).replace(/[^0-9]/g,""))||0,fix:true});
+  const setPayPct=(i,raw)=>setC(x=>({...x,pays:x.pays.map((p,j)=>j===i?withPct(x.amount,p,raw):p)}));
+  const setPayAmt=(i,raw)=>setC(x=>({...x,pays:x.pays.map((p,j)=>j===i?withAmt(p,raw):p)}));
+  const setBondPct=(key,raw)=>setC(x=>({...x,bonds:{...x.bonds,[key]:withPct(x.amount,x.bonds[key],raw)}}));
+  const setBondAmt=(key,raw)=>setC(x=>({...x,bonds:{...x.bonds,[key]:withAmt(x.bonds[key],raw)}}));
   const setAmount=v=>setC(x=>{const amt=Number(v)||0;return {...x,amount:amt,...recalc(amt,x)};});
   const changeType=type=>setC(x=>normCeo({...x,type,
     orderer: type==="client"?{name:"",bizNo:"",ceo:"",address:""}:{...KMJE_INFO},
@@ -2679,23 +2698,26 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
   const autoFill=()=>{
     const o=selOrder; if(!o){alert("수주를 먼저 선택하세요.");return;}
     let amt,pays,orderer,supplier;const title=o.description||"";
+    // 수주현황의 금액을 그대로 가져온다. %가 딱 떨어지면 %와 함께, 아니면 %는 비우고 금액만 (금액 고정)
+    const fromOrder=p=>{const a=p.amount||0,pct=amt>0?Math.round(a/amt*10000)/100:0,clean=amt>0&&calcAmt(amt,pct)===a;
+      return {label:p.type,pct:clean?pct:"",amount:a,fix:!clean,cond:p.condition||payCond(p.type)};};
     if(c.type==="vendor"){
       const sub=(o.subcontractors||[]).find(s=>s.id===selSubId);
       if(!sub){alert("협력업체를 선택하세요.");return;}
       amt=sub.contractAmount||0;
-      pays=(sub.payments||[]).map(p=>({label:p.type,pct:amt>0?Math.round((p.amount||0)/amt*10000)/100:0,amount:p.amount||0,cond:p.condition||payCond(p.type)}));
+      pays=(sub.payments||[]).map(fromOrder);
       const v=(vendors||[]).find(x=>x.name===sub.name)||{};
       supplier={name:v.name||sub.name,bizNo:v.bizNo||"",ceo:v.ceo||"",address:v.address||""};
       orderer={...KMJE_INFO};
     } else {
       amt=o.projectAmount||0;
-      pays=(o.payments||[]).map(p=>({label:p.type,pct:amt>0?Math.round((p.amount||0)/amt*10000)/100:0,amount:p.amount||0,cond:p.condition||payCond(p.type)}));
+      pays=(o.payments||[]).map(fromOrder);
       const cl=(clients||[]).find(x=>x.name===o.clientName)||{};
       orderer={name:cl.name||o.clientName,bizNo:cl.bizNo||"",ceo:cl.ceo||"",address:cl.address||""};
       supplier={...KMJE_INFO};
     }
     if(!pays.length)pays=c.pays;
-    setC(x=>{const nx=normCeo({...x,orderId:o.id,orderNo:o.orderNo,title,amount:amt,pays,startDate:o.startDate||"",endDate:o.endDate||"",orderer,supplier});return {...nx,bonds:recalc(amt,nx).bonds};});
+    setC(x=>{const nx=normCeo({...x,orderId:o.id,orderNo:o.orderNo,title,amount:amt,pays,startDate:o.startDate||"",endDate:o.endDate||"",orderer,supplier});return {...nx,...recalc(amt,nx)};});
   };
   const doSave=()=>{const rec=normCeo({...c});if(!rec.id)rec.id=uid();if(!rec.contractNo)rec.contractNo=makeContractNo(contracts,rec.date);setC(rec);onSave(rec);setSaved(true);setTimeout(()=>setSaved(false),2000);};
   // 인쇄 시 갑지(앞장)를 1페이지에 맞게 자동 축소
@@ -2705,6 +2727,7 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
       const doc=document.querySelector(".contract-doc"),wrap=document.querySelector(".cd-cover-wrap"),cover=document.querySelector(".cd-cover");
       if(!doc||!wrap||!cover)return;
       const prevW=doc.style.width, prevP=doc.style.padding; doc.style.width="688px"; doc.style.padding="0";
+      doc.classList.add("cd-fit"); // 인쇄되지 않는 안내 줄은 높이 계산에서 뺀다
       regrow(); // 인쇄 폭 기준으로 글칸 높이 재계산 (빈 공간 제거)
       cover.style.transform="none"; wrap.style.height="auto"; void cover.offsetHeight;
       const h=cover.scrollHeight, availH=1010;
@@ -2712,7 +2735,7 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
       cover.style.transformOrigin="top center";
       cover.style.transform=s<1?"scale("+s.toFixed(4)+")":"none";
       wrap.style.height=s<1?Math.ceil(h*s)+"px":"auto";
-      doc.style.width=prevW; doc.style.padding=prevP;
+      doc.style.width=prevW; doc.style.padding=prevP; doc.classList.remove("cd-fit");
     };
     const reset=()=>{const wrap=document.querySelector(".cd-cover-wrap"),cover=document.querySelector(".cd-cover");if(cover)cover.style.transform="";if(wrap)wrap.style.height="";regrow();};
     window.addEventListener("beforeprint",fit);
@@ -2723,8 +2746,13 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
   const sizeInput=el=>{if(el){el.style.width="2px";el.style.width=(el.scrollWidth+4)+"px";}};
   // 길이에 맞춰 늘어나는 칸: 화면에서는 입력칸(.cd-scr), 인쇄에서는 같은 글자(.cd-prt)
   const autoFld=(val,on,st,o)=>{o=o||{};return E(Fragment,null,
-    E("input",{className:"cd-field cd-scr",type:"text",inputMode:o.inputMode,value:val||"",ref:sizeInput,onChange:e=>{on(e.target.value);sizeInput(e.target);},style:st}),
+    E("input",{className:"cd-field cd-scr",type:"text",inputMode:o.inputMode,title:o.title,value:val||"",ref:sizeInput,onChange:e=>{on(e.target.value);sizeInput(e.target);},style:st}),
     E("span",{className:"cd-prt",style:{...st,...(o.prt||{})}},val||""));};
+  // 지급 금액·증권 금액 칸: 직접 고칠 수 있고, 고친 줄(금액 고정)은 화면에서만 노란 칸으로 표시한다
+  const PCT_TIP="%를 넣으면 이 줄 금액 = 계약금액 × %\n비워 두면 %는 인쇄되지 않고 금액만 찍힙니다";
+  const AMT_TIP="금액을 직접 고칠 수 있습니다. 고친 줄은 금액 고정: 계약금액이나 다른 칸을 바꿔도 그대로입니다.\n%를 다시 넣으면 계산한 금액으로 돌아갑니다.";
+  const amtFld=(r,on)=>E("span",{className:"cd-num",style:{whiteSpace:"nowrap"}},"₩",
+    autoFld(fmt(r.amount),on,{textAlign:"right",minWidth:"24px",fontWeight:700,...(r.fix?{background:"#fef9c3"}:{})},{inputMode:"numeric",title:AMT_TIP,prt:{padding:"1px 0",minWidth:0,background:"transparent"}}));
   const nameFld=(val,on,extra)=>autoFld(val,on,{textAlign:"center",minWidth:"70px",...(extra||{})});
   // 대표자 이름: 칸을 벗어나면 한 글자씩 띄운 표기로 맞춘다. 인쇄에는 항상 띄운 표기로 찍힌다.
   const ceoFld=side=>E(Fragment,null,
@@ -2733,11 +2761,15 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
   // 계약내용 라벨: 고정폭 + 균등분할(콜론 정렬)
   const lblCell=t=>E("span",{style:{display:"inline-block",width:96,flexShrink:0,whiteSpace:"nowrap"}},"▶ ",E("span",{style:{display:"inline-block",width:66,textAlignLast:"justify"}},t),E("span",null," : "));
   const infoRow=(label,content)=>E("div",{className:"cd-clause",style:{display:"flex",alignItems:"flex-start"}},lblCell(label),E("div",{style:{flex:1,minWidth:0}},content));
-  const bondRow=(key,label)=>{const b=c.bonds[key];return E("div",{className:"cd-clause"},
+  // %를 비우면 괄호 부분은 인쇄하지 않는다. "계약금액의" 는 고쳐 쓸 수 있다 (예: 변경 계약서의 "최초 계약금액의").
+  const bondRow=(key,label)=>{const b=c.bonds[key],np=noPct(b);return E("div",{className:"cd-clause"},
     E("span",null,"▶ "+label+" : "),
-    E("span",{className:"cd-num"},"₩"+fmt(b.amount)),E("span",null," ( 계약금액의 "),
-    E("input",{className:"cd-field",type:"number",value:b.pct,onChange:e=>setBond(key,"pct",Number(e.target.value)),onBlur:()=>setC(x=>({...x,...recalc(x.amount,x)})),style:{width:46,textAlign:"right"}}),
-    E("span",null," % )"));};
+    amtFld(b,v=>setBondAmt(key,v)),
+    E("span",{className:np?"no-print":undefined}," ( ",
+      autoFld(b.base==null?"계약금액의":b.base,v=>setBond(key,"base",v),{textAlign:"center",minWidth:"30px"},{title:"기준 문구 (고쳐 쓸 수 있습니다)",prt:{padding:"1px 0",minWidth:0}})," ",
+      E("input",{className:"cd-field",type:"number",value:np?"":b.pct,placeholder:"—",title:PCT_TIP,onChange:e=>setBondPct(key,e.target.value),style:{width:46,textAlign:"right"}}),
+      " % )"));};
+  const paySum=c.pays.reduce((s,p)=>s+(Number(p.amount)||0),0), payDiff=paySum-(Number(c.amount)||0);
   return E("div",{className:"modal-bg",style:{padding:"16px"}},
     E("div",{className:"modal",style:{width:"96vw",maxWidth:"1000px",padding:0}},
       E("div",{className:"no-print",style:{padding:"14px 18px",borderBottom:"1px solid #e2e8f0",display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",position:"sticky",top:0,background:"#fff",zIndex:2,borderRadius:"12px 12px 0 0"}},
@@ -2773,11 +2805,16 @@ function ContractEditor({contract,contracts,orders,vendors,clients,onSave,onClos
           infoRow("납 품 장 소",fld(c.deliveryPlace,v=>set({deliveryPlace:v}),{width:"80%"})),
           E("div",{className:"cd-sec"},"2. 대금 지급 방법 (V.A.T 별도)"),
           c.payPrinciple!==""&&E("div",{className:"cd-clause",style:{fontWeight:600}},fld(c.payPrinciple,v=>set({payPrinciple:v}),{width:"90%"})),
-          ...c.pays.map((p,i)=>E("div",{className:"cd-clause",key:"p"+i,style:{display:"flex",gap:6,alignItems:"flex-start",flexWrap:"wrap"}},
+          ...c.pays.map((p,i)=>{const np=noPct(p);return E("div",{className:"cd-clause",key:"p"+i,style:{display:"flex",gap:6,alignItems:"flex-start",flexWrap:"wrap"}},
             E("span",null,"▶ "),E("input",{className:"cd-field",value:p.label,onChange:e=>setPay(i,"label",e.target.value),style:{width:64}}),
-            E("input",{className:"cd-field",type:"number",step:"0.01",value:p.pct,onChange:e=>setPay(i,"pct",Number(e.target.value)),style:{width:60,textAlign:"right"}}),E("span",null,"% "),
-            E("span",{className:"cd-num"},"₩"+fmt(p.amount)),E("span",null," - "),
-            E("textarea",{className:"cd-ta",ref:taRef,value:p.cond,onChange:e=>{setPay(i,"cond",e.target.value);taRef(e.target);},rows:1,style:{flex:1,minWidth:200}}))),
+            // %를 비운 줄은 % 칸과 % 글자를 인쇄하지 않는다 (금액만 찍힌다)
+            E("input",{className:"cd-field"+(np?" no-print":""),type:"number",step:"0.01",value:np?"":p.pct,placeholder:"—",title:PCT_TIP,onChange:e=>setPayPct(i,e.target.value),style:{width:60,textAlign:"right"}}),E("span",{className:np?"no-print":undefined},"% "),
+            amtFld(p,v=>setPayAmt(i,v)),E("span",null," - "),
+            E("textarea",{className:"cd-ta",ref:taRef,value:p.cond,onChange:e=>{setPay(i,"cond",e.target.value);taRef(e.target);},rows:1,style:{flex:1,minWidth:200}}));}),
+          // 화면에만 보이는 확인 줄: 지급 합계가 계약금액과 맞는지
+          E("div",{className:"cd-clause no-print",style:{fontSize:11,color:"#64748b"}},
+            E("span",{style:{fontWeight:700,color:payDiff===0?"#16a34a":"#dc2626"}},payDiff===0?"✓ 지급 합계 ₩"+fmt(paySum)+" = 계약금액":"⚠ 지급 합계 ₩"+fmt(paySum)+" · 계약금액보다 ₩"+fmt(Math.abs(payDiff))+(payDiff>0?" 많습니다":" 적습니다")),
+            "  ·  금액을 직접 고치면 그 줄은 금액 고정(노란 칸) · %를 비우면 금액만 인쇄됩니다"),
           E("div",{className:"cd-sec"},"3. 계약이행증권"),bondRow("perf","계약 시 계약이행증권 제출"),
           E("div",{className:"cd-sec"},"4. 선급금보증증권"),bondRow("advance","계약 시 선급금보증증권 제출"),
           E("div",{className:"cd-sec"},"5. 하자이행증권"),bondRow("defect","계약 시 하자이행증권 제출"),
